@@ -1,0 +1,27 @@
+# T05 延迟感知路由：fast 30ms / mid 200ms / slow 600ms
+model_list:
+  - model_name: mock-chat
+    litellm_params:
+      model: openai/mock-fast
+      api_base: http://litellm_mock:8000/deploy/fast__delay_ms=30/v1
+      api_key: mock-key
+    model_info:
+      id: dep-fast
+  - model_name: mock-chat
+    litellm_params:
+      model: openai/mock-mid
+      api_base: http://litellm_mock:8000/deploy/mid__delay_ms=200/v1
+      api_key: mock-key
+    model_info:
+      id: dep-mid
+  - model_name: mock-chat
+    litellm_params:
+      model: openai/mock-slow
+      api_base: http://litellm_mock:8000/deploy/slow__delay_ms=600/v1
+      api_key: mock-key
+    model_info:
+      id: dep-slow
+
+router_settings:
+  routing_strategy: latency-based-routing
+  num_retries: 0

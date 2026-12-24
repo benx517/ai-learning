@@ -1,0 +1,78 @@
+{
+  "source": "ModelScope",
+  "datasets": [
+    {
+      "name": "gsm8k",
+      "category": "math",
+      "lang": "en",
+      "modelscope_id": "AI-ModelScope/gsm8k",
+      "file": "main/test-00000-of-00001.parquet",
+      "bytes": 419088,
+      "sha256": "ee7b8da9e381df27b9e3f7758a159ab2bdaa4dbaa910546cbbc47e0cb44e4f59",
+      "url": "https://www.modelscope.cn/datasets/AI-ModelScope/gsm8k/resolve/master/main/test-00000-of-00001.parquet",
+      "source_rows": 1319,
+      "kept_rows": 120
+    },
+    {
+      "name": "mmlu_pro",
+      "category": "knowledge",
+      "lang": "en",
+      "modelscope_id": "modelscope/MMLU-Pro",
+      "file": "data/validation-00000-of-00001.parquet",
+      "bytes": 45308,
+      "sha256": "bc621c6682fd99d9817e14b57efe0501e682283b47b117d3b6541a14e8b6a69f",
+      "url": "https://www.modelscope.cn/datasets/modelscope/MMLU-Pro/resolve/master/data/validation-00000-of-00001.parquet",
+      "source_rows": 70,
+      "kept_rows": 70
+    },
+    {
+      "name": "cmmlu",
+      "category": "knowledge_zh",
+      "lang": "zh",
+      "modelscope_id": "modelscope/cmmlu",
+      "file": "cmmlu_v1_0_1.zip",
+      "bytes": 1078656,
+      "sha256": "22ecf70b28bef447ee7d8aa5fe144f56996762f901a8537b03b7693773c672a6",
+      "url": "https://www.modelscope.cn/datasets/modelscope/cmmlu/resolve/master/cmmlu_v1_0_1.zip",
+      "source_rows": 11917,
+      "kept_rows": 120
+    },
+    {
+      "name": "ceval",
+      "category": "exam_zh",
+      "lang": "zh",
+      "modelscope_id": "opencompass/ceval-exam",
+      "file": "ceval-exam.zip",
+      "bytes": 1548171,
+      "sha256": "68786deeea68ff089c56563ee48fab8160da857b77b913437bb504d681fd8e20",
+      "url": "https://www.modelscope.cn/datasets/opencompass/ceval-exam/resolve/master/ceval-exam.zip",
+      "source_rows": 13948,
+      "kept_rows": 120
+    },
+    {
+      "name": "ifeval",
+      "category": "instruction",
+      "lang": "en",
+      "modelscope_id": "opencompass/ifeval",
+      "file": "ifeval_input_data.jsonl",
+      "bytes": 207111,
+      "sha256": "6a85310ca8ce15eff755aa08a3a4ff931c7e273e7515ebb3c492ea85fd8288f2",
+      "url": "https://www.modelscope.cn/datasets/opencompass/ifeval/resolve/master/ifeval_input_data.jsonl",
+      "source_rows": 541,
+      "kept_rows": 120
+    },
+    {
+      "name": "humaneval",
+      "category": "coding",
+      "lang": "en",
+      "modelscope_id": "opencompass/humaneval",
+      "file": "openai_humaneval/test-00000-of-00001.parquet",
+      "bytes": 83920,
+      "sha256": "2f2871a15fbc95b6c683043359f4ed8e144c5a1c4f24f25f66bc51f598dfcfb6",
+      "url": "https://www.modelscope.cn/datasets/opencompass/humaneval/resolve/master/openai_humaneval/test-00000-of-00001.parquet",
+      "source_rows": 164,
+      "kept_rows": 120
+    }
+  ],
+  "pool": "D:\\data\\litellm\\bench\\pool.jsonl"
+}

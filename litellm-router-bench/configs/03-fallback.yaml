@@ -1,0 +1,24 @@
+# T03 跨模型组故障切换：主组恒 429 → 备用组
+model_list:
+  - model_name: mock-primary
+    litellm_params:
+      model: openai/mock-primary
+      api_base: http://litellm_mock:8000/deploy/primary__fail=429/v1
+      api_key: mock-key
+    model_info:
+      id: dep-primary
+  - model_name: mock-backup
+    litellm_params:
+      model: openai/mock-backup
+      api_base: http://litellm_mock:8000/deploy/backup/v1
+      api_key: mock-key
+    model_info:
+      id: dep-backup
+
+litellm_settings:
+  fallbacks:
+    - mock-primary: ["mock-backup"]
+
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 1

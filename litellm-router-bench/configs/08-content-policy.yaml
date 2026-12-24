@@ -1,0 +1,24 @@
+# T10 内容策略回退：strict 恒 content_policy → relaxed
+model_list:
+  - model_name: mock-strict
+    litellm_params:
+      model: openai/mock-strict
+      api_base: http://litellm_mock:8000/deploy/strict__fail=content_policy/v1
+      api_key: mock-key
+    model_info:
+      id: dep-strict
+  - model_name: mock-relaxed
+    litellm_params:
+      model: openai/mock-relaxed
+      api_base: http://litellm_mock:8000/deploy/relaxed/v1
+      api_key: mock-key
+    model_info:
+      id: dep-relaxed
+
+litellm_settings:
+  content_policy_fallbacks:
+    - mock-strict: ["mock-relaxed"]
+
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 0

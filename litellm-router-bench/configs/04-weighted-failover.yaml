@@ -1,0 +1,33 @@
+# T04 同组内加权故障转移 + 冷却：bad 恒 500，由 healthy-a/b 接管
+model_list:
+  - model_name: mock-chat
+    litellm_params:
+      model: openai/mock-bad
+      api_base: http://litellm_mock:8000/deploy/bad__fail=500/v1
+      api_key: mock-key
+      weight: 1
+    model_info:
+      id: dep-bad
+  - model_name: mock-chat
+    litellm_params:
+      model: openai/mock-healthy-a
+      api_base: http://litellm_mock:8000/deploy/healthy-a/v1
+      api_key: mock-key
+      weight: 2
+    model_info:
+      id: dep-healthy-a
+  - model_name: mock-chat
+    litellm_params:
+      model: openai/mock-healthy-b
+      api_base: http://litellm_mock:8000/deploy/healthy-b/v1
+      api_key: mock-key
+      weight: 2
+    model_info:
+      id: dep-healthy-b
+
+router_settings:
+  routing_strategy: simple-shuffle
+  enable_weighted_failover: true
+  num_retries: 2
+  allowed_fails: 2
+  cooldown_time: 30
