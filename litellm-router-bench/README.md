@@ -14,12 +14,14 @@ litellm-router-bench/
   fetch_datasets.py          ModelScope 数据集下载 + SHA-256 校验 + 规范化（仅重下数据时用）
   run_bench.py               路由用例执行器（标准库）+ 报告
   run_quality.py             真实上游质量评测（GSM8K 数值 / MCQ 字母匹配，标准库）
+  run_routing_bench.py       路由专项基准抽样与离线矩阵评测（需 pandas/numpy/pyarrow）
   configs/                   8 套 LiteLLM 路由配置（01~08）
   datasets/                  随仓库附带：pool.jsonl（670 条）、raw/（原始文件 3.3MB）、datasets_manifest.json
     active.yaml              当前生效配置（运行时生成，gitignore）
     mock_hits.jsonl          落点日志（运行时生成，gitignore）
     postgres/                bench PG 数据（运行时生成，gitignore）
-  reports/                   样例报告 sample_report_20261224-205920.{md,json}、sample_quality_report_20261224-223224.md
+  samples/                   抽样样本：routerbench_100 / routereval_100 / llmrouterbench_100 / routerarena_50（jsonl）
+  reports/                   样例报告 sample_report_*、sample_quality_report_*、sample_routing_report_*
 ```
 
 运行时数据全部落 `datasets/`（容器 `./datasets:/app/bench` 挂载读写）；报告落 `reports/report_<ts>.{md,json}`（`report_*` 已 gitignore）。
@@ -66,6 +68,15 @@ python run_quality.py --base-url http://127.0.0.1:4000 --env-file <你的 env> \
 
 判分口径：GSM8K 最终数字精确匹配；MMLU-Pro/C-MMLU/C-Eval 选项字母匹配；IFEval/HumanEval 暂不计分。
 报告同时给「原始准确率」（空答/超时算错）与「有效作答准确率」（排除空答/HTTP 失败），并按响应头归因实际服务的底层模型。
+
+**路由专项基准抽检**（离线矩阵，不调大模型；需 `pip install pandas numpy pyarrow`）：
+
+```bash
+# 数据根默认 D:/data/litellm/routing_bench（raw/ 原始基准 + extracted/ 解压），脚本在仓库外
+python run_routing_bench.py                 # 重新抽样 + 计算指标 + 报告
+python run_routing_bench.py --skip-build    # 复用 samples/*.jsonl 重算报告
+python run_routing_bench.py --offline-n 100 --online-n 50 --seed 42
+```
 
 ## 3. 数据集
 
@@ -150,6 +161,21 @@ api_base: http://litellm_mock:8000/deploy/small__max_input_tokens=100/v1
 - 空答主要是推理模型把 1024 completion token 耗在 reasoning；`glm-free` 回退 13 次源于 `glm-4.7-flash` 拥堵重试后转 `sf-free`；`ms-free` 延迟最低（均约 3s），`sf-free` 被 DeepSeek-R1 拉高（单次最高约 99s，另 2 次 180s 超时）。
 - 小样本抽检且部分题目跨组一致答错（疑似样本/参考答案噪声），仅用于看量级，不等同官方 benchmark 分数；IFEval / HumanEval 暂未判分。
 - 接入免费上游（智谱/硅基流动/魔搭）的实测记录与限制见 `../docs/LiteLLM 免费上游接入与质量评测.md`。
+
+### 路由专项基准抽检（2026-12-25）
+
+样例报告：`reports/sample_routing_report_20261225-200335.md`，样本文本在 `samples/`。三个离线基准各抽 100 条（按类型均衡，seed=42），在线 RouterArena 抽 50 条可自动判分选择题（9 领域均衡）。
+
+| 基准 | 类型数 | 模型池 | Random | Type-Best (in-sample) | Type-Best LOO | Oracle |
+|---|---|---|---|---|---|---|
+| RouterBench | 9 | 11 | 52.8% | 74.2% | 62.6% | 88.9% |
+| RouterEval | 12 | 10/任务 | 69.7% | 82.3% | 60.3% | 97.0% |
+| LLMRouterBench | 7 | 12~38 | 52.2% | 83.0% | 70.0% | 96.0% |
+
+- 口径：利用基准自带的逐 prompt × 逐模型分数矩阵做离线路由对比，不调用真实模型；`Type-Best (in-sample)` 存在小样本乐观偏差，`Type-Best LOO` 为留一估计（每条用同类型其余样本选模型，并列按低成本 + 行哈希随机打破）。
+- RouterEval 的 LOO 低于 Random，源于其 12 个任务各仅 8~9 条、池内 10 个模型分数高度同质且大量并列（同分时选对无区分度）；该基准在 100 条量级仅适合观察「同质模型下路由选择无增益」。
+- RouterBench 成本：Random 52.8% / $0.001405，LOO 62.6% / $0.003036，Oracle（同分取最便宜）88.9% / $0.000584。LLMRouterBench 成本含 0 成本开源模型：Random 52.2% / $0.016621，LOO 70.0% / $0.011511，Oracle 96.0% / $0.006842。
+- 在线 RouterArena 50 条只覆盖可自动判分选择题子集（5,946/8,400），未含开放问答；难度 easy 31 / medium 17 / hard 2。本次仅抽样、未用生产网关实跑，报告预留 RouterArenaLive 展示位。
 
 ## 7. 配置要点
 

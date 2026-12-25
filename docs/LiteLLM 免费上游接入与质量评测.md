@@ -53,3 +53,23 @@
 - **样本量说明**：每数据集 10 条仅用于粗看质量量级与网关可靠性，不等同官方完整 benchmark 分数。
 
 完整报告样例：`litellm-router-bench/reports/sample_quality_report_20261224-223224.md`。
+
+## 5. 路由专项基准抽检（离线矩阵 + 在线抽样）
+
+脚本 `litellm-router-bench/run_routing_bench.py`（数据在仓库外 `D:/data/litellm/routing_bench`）。离线基准利用自带的逐 prompt × 逐模型分数矩阵做路由策略对比（不调用真实模型），在线基准 RouterArena 仅抽样待实跑。
+
+- 离线：RouterBench、RouterEval、LLMRouterBench 各 100 条，按类型均衡，seed=42。
+- 在线：RouterArena full split（8,400 题）过滤出可自动判分选择题 5,946 题，按 9 领域均衡抽 50 条（难度 easy 31 / medium 17 / hard 2）。
+
+| 基准 | 类型数 | 模型池 | Random | Type-Best (in-sample) | Type-Best LOO | Oracle | Oracle−Random |
+|---|---|---|---|---|---|---|---|
+| RouterBench | 9 | 11 | 52.8% | 74.2% | 62.6% | 88.9% | +36.1pp |
+| RouterEval | 12 | 10/任务 | 69.7% | 82.3% | 60.3% | 97.0% | +27.3pp |
+| LLMRouterBench | 7 | 12~38 | 52.2% | 83.0% | 70.0% | 96.0% | +43.8pp |
+
+- **结论**：28.1~36.1pp 的 Oracle−Random 差距说明「按请求挑模型」上限明确；静态 Type-Best LOO 在 RouterBench/LLMRouterBench 提升 10~18pp，但 RouterEval 因每任务仅 8~9 条且池内 10 个模型分数高度同质/并列过多，LOO（60.3%）反而低于 Random（69.7%），说明该基准 100 条量级不足以支撑模型级路由结论，需更大样本或按 prompt 难度特征路由。
+- **成本维度**：RouterBench Random $0.001405/请求、LOO $0.003036、Oracle（同分取最便宜）$0.000584；LLMRouterBench 含 0 成本开源模型，Random $0.016621、LOO $0.011511、Oracle $0.006842。Oracle 反而最便宜说明「同分取低价」的性价比选路空间存在。
+- **抽样来源结构**：RouterBench 0-shot 36,497 行 × 11 模型，原 `eval_name` 百余子科目归并 9 类；RouterEval 12 任务取 `hard/m=10/all_strong` 池 test split；LLMRouterBench 从 27 数据集中取 7 类代表数据集（math500/humaneval/bbh/gpqa/emorynlp/arenahard/tau2）；RouterArena 为可自动判分子集，不等同官方完整分数。
+- **限制**：小样本（每类型 8~15 条）下 in-sample 乐观偏差明显，LOO 方差大；RouterArena 50 条仅抽样、本批次未走生产网关实跑。
+
+完整报告样例：`litellm-router-bench/reports/sample_routing_report_20261225-200335.md`，样本 `litellm-router-bench/samples/*.jsonl`。
