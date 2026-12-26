@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import random
+import sys
 import threading
 import time
 import urllib.parse
@@ -42,8 +43,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_TESTSET = Path(r"D:\data\litellm\unified_eval\routing_eval.jsonl")
-DEFAULT_HITS = Path(r"D:\data\litellm\unified_eval\mock_hits.jsonl")
+sys.path.insert(0, str(HERE))
+from paths import EVAL_HOME, default_testset  # noqa: E402
+
+DEFAULT_TESTSET = default_testset() or (EVAL_HOME / "unified" / "routing_eval.jsonl")
+DEFAULT_HITS = EVAL_HOME / "mock_hits.jsonl"
 
 STATE = {
     "by_id": {},

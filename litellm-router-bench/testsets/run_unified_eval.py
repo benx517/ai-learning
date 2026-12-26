@@ -1,15 +1,26 @@
-"""统一路由评测运行器：offline 离线矩阵回放 + mock 网关实跑（直接使用当前 :4000）。
+"""统一路由评测运行器：offline 离线矩阵回放 + mock 网关实跑（复用现有 LiteLLM 网关）。
 
-用法：
+用法（脚本不写死绝对路径，整个目录复制到任意位置即可运行）：
   python run_unified_eval.py --mode offline
   python run_unified_eval.py --mode mock
   python run_unified_eval.py --mode mock --configs single,shuffle --limit 30 --concurrency 4
   python run_unified_eval.py --mode all
 
+路径/地址解析（CLI > 环境变量 > 目录相对位置，详见 paths.py）：
+  --testset    统一测试集，默认 <脚本目录>/unified/routing_eval.jsonl（或 $UNIFIED_TESTSET）
+  --out-dir    报告/记录/日志输出目录，默认 <脚本目录>（或 $LITELLM_EVAL_HOME）
+  --config     网关 config.yaml，默认 $LITELLM_CONFIG_PATH / $LITELLM_DATA_DIR/config.yaml / 脚本目录/config.yaml
+  --env-file   网关 env 文件（含 LITELLM_MASTER_KEY），默认与 config 同目录或脚本目录
+  --backup-dir 配置自动备份目录，默认 $LITELLM_BACKUP_DIR / config 同目录 backup/
+  --gateway    网关地址（默认 http://127.0.0.1:4000，或 $LITELLM_GATEWAY）
+  --container  网关容器名（默认 litellm，或 $LITELLM_CONTAINER）
+  --mock-port  mock 上游端口（默认 4120，或 $LITELLM_MOCK_PORT）
+  --mock-host  容器访问宿主的地址（默认 host.docker.internal，或 $LITELLM_MOCK_HOST）
+
 要点：
-  - mock 模式会先备份 D:/data/litellm/config.yaml，逐配置替换为 mock 配置并 `docker restart litellm`，
-    结束后（含异常）在 finally 中恢复备份并重启校验。mock 上游由本脚本自动拉起（端口 4120），
-    网关容器经 host.docker.internal:4120 访问。
+  - mock 模式会先备份 `--config` 指向的 config.yaml，逐配置替换为 mock 配置并 `docker restart <container>`，
+    结束后（含异常）在 finally 中恢复备份并重启校验。mock 上游由本脚本自动拉起（默认端口 4120），
+    网关容器经 <mock-host>:<mock-port> 访问。
   - 所有质量指标均为模拟口径（mode=mock, simulated_quality=true）：
     有 ref_matrix 的 274 条按 `scores[min(K, len-1)] >= 0.5` 判定（K=落点部署 dK）；
     RouterArena 50 条无矩阵，仅用 mock 上游的占位对错，不计入模拟质量对比。
@@ -37,17 +48,26 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from graders import grade  # noqa: E402
+from paths import (  # noqa: E402
+    EVAL_HOME,
+    default_backup_dir,
+    default_config,
+    default_env_file,
+    default_testset,
+)
 
-TESTSET = Path(r"D:\data\litellm\unified_eval\routing_eval.jsonl")
-OUT_DIR = Path(r"D:\data\litellm\unified_eval")
+TESTSET = default_testset()
+OUT_DIR = EVAL_HOME
 REPORT_DIR = OUT_DIR / "reports"
 MOCK_HITS = OUT_DIR / "mock_hits.jsonl"
-CONFIG_PATH = Path(r"D:\data\litellm\config.yaml")
-ENV_PATH = Path(r"D:\data\litellm\litellm.env")
-BACKUP_ROOT = Path(r"D:\data\litellm\backup")
-GATEWAY = "http://127.0.0.1:4000"
-MOCK_PORT = 4120
-DEPLOY_BASE = f"http://host.docker.internal:{MOCK_PORT}/deploy"
+CONFIG_PATH = default_config()
+ENV_PATH = default_env_file(CONFIG_PATH)
+BACKUP_ROOT = default_backup_dir(CONFIG_PATH)
+GATEWAY = os.environ.get("LITELLM_GATEWAY", "http://127.0.0.1:4000").rstrip("/")
+CONTAINER = os.environ.get("LITELLM_CONTAINER", "litellm")
+MOCK_PORT = int(os.environ.get("LITELLM_MOCK_PORT", "4120"))
+MOCK_HOST = os.environ.get("LITELLM_MOCK_HOST", "host.docker.internal")
+DEPLOY_BASE = f"http://{MOCK_HOST}:{MOCK_PORT}/deploy"
 N_DEP = 10
 REAL_GROUPS = ["glm-free", "sf-free", "ms-free"]
 EXCLUDE_TYPES = {"mbpp", "code", "humaneval"}
@@ -129,7 +149,7 @@ def wait_gateway(key, expect_groups=None, timeout=180):
 
 
 def restart_gateway():
-    p = subprocess.run(["docker", "restart", "litellm"], capture_output=True, text=True,
+    p = subprocess.run(["docker", "restart", CONTAINER], capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=180)
     return p.returncode, (p.stderr or "").strip()[:300]
 
@@ -582,7 +602,7 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
           f"- 时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}；范围：**offline + mock，无真实 LLM 调用**",
           "- 口径声明：mock 质量均为**模拟口径**（`mode=mock, simulated_quality=true`），按 `ref_matrix` 逐样本判定，不代表任何真实模型能力",
           f"- 测试集：`{TESTSET}`，{manifest['total']} 条（有矩阵 {manifest['matrix_rows']} / 有 GT {manifest['gt_rows']} / RouterArena 占位 {manifest['total'] - manifest['matrix_rows']}），sha256 `{manifest['sha256'][:16]}…`",
-          f"- 网关：当前 `{GATEWAY}`（容器 `litellm`）；mock 上游：本机 `:{MOCK_PORT}`（容器经 host.docker.internal 访问）",
+          f"- 网关：`{GATEWAY}`（容器 `{CONTAINER}`）；mock 上游：本机 `:{MOCK_PORT}`（容器经 {MOCK_HOST} 访问）",
           f"- 并发：{args.concurrency}；超时：{args.timeout}s；限定样本：{args.limit or '全部'}",
           f"- 配置备份与恢复：{backup_note}；结束恢复校验：{'OK' if restore_ok else 'FAILED（请按 §6.1 手动恢复）'}",
           "",
@@ -619,7 +639,7 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
         L.append("")
 
     if mock_results:
-        L += ["## 2. Mock 网关实跑（当前 :4000；质量=模拟口径）", "",
+        L += [f"## 2. Mock 网关实跑（{GATEWAY}；质量=模拟口径）", "",
               "| 配置 | 请求 | 错误率 | 模拟准确率(274) | P50/P95/P99 ms | cost/req | cost/correct | Link 核对 | 落点部署数 |",
               "|---|---|---|---|---|---|---|---|---|"]
         for r in mock_results:
@@ -681,10 +701,19 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
 
 # ----------------------------------------------------------------------------- main
 def main():
-    global TESTSET
+    global TESTSET, OUT_DIR, REPORT_DIR, MOCK_HITS, CONFIG_PATH, ENV_PATH, BACKUP_ROOT
+    global GATEWAY, CONTAINER, MOCK_PORT, MOCK_HOST, DEPLOY_BASE
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["offline", "mock", "all"], default="all")
     ap.add_argument("--testset", default=str(TESTSET))
+    ap.add_argument("--out-dir", default=str(OUT_DIR), help="报告/记录输出目录（默认脚本目录或 $LITELLM_EVAL_HOME）")
+    ap.add_argument("--config", default=str(CONFIG_PATH) if CONFIG_PATH else "", help="网关 config.yaml")
+    ap.add_argument("--env-file", default=str(ENV_PATH) if ENV_PATH else "", help="网关 env 文件（LITELLM_MASTER_KEY）")
+    ap.add_argument("--backup-dir", default=str(BACKUP_ROOT), help="配置自动备份目录")
+    ap.add_argument("--gateway", default=GATEWAY, help="网关地址（默认 http://127.0.0.1:4000）")
+    ap.add_argument("--container", default=CONTAINER, help="网关容器名（默认 litellm）")
+    ap.add_argument("--mock-port", type=int, default=MOCK_PORT, help="mock 上游端口（默认 4120）")
+    ap.add_argument("--mock-host", default=MOCK_HOST, help="容器访问宿主的地址（默认 host.docker.internal）")
     ap.add_argument("--concurrency", type=int, default=8)
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--limit", type=int, default=0, help="只跑前 N 条（调试）")
@@ -694,10 +723,21 @@ def main():
     args = ap.parse_args()
 
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    TESTSET = Path(args.testset)
+    OUT_DIR = Path(args.out_dir)
+    REPORT_DIR = OUT_DIR / "reports"
+    MOCK_HITS = OUT_DIR / "mock_hits.jsonl"
+    if args.config:
+        CONFIG_PATH = Path(args.config)
+    ENV_PATH = Path(args.env_file) if args.env_file else default_env_file(CONFIG_PATH)
+    BACKUP_ROOT = Path(args.backup_dir)
+    GATEWAY = args.gateway.rstrip("/")
+    CONTAINER = args.container
+    MOCK_PORT = args.mock_port
+    MOCK_HOST = args.mock_host
+    DEPLOY_BASE = f"http://{MOCK_HOST}:{MOCK_PORT}/deploy"
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
-
-    TESTSET = Path(args.testset)
     manifest_path = TESTSET.parent / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
     rows = [json.loads(l) for l in TESTSET.read_text(encoding="utf-8").splitlines() if l.strip()]
@@ -718,6 +758,10 @@ def main():
         return
 
     # ---------- mock ----------
+    if not CONFIG_PATH or not CONFIG_PATH.exists():
+        raise SystemExit(f"gateway config not found: {CONFIG_PATH}; 用 --config 指定（或设 LITELLM_CONFIG_PATH / LITELLM_DATA_DIR）")
+    if not ENV_PATH or not ENV_PATH.exists():
+        raise SystemExit(f"gateway env file not found: {ENV_PATH}; 用 --env-file 指定（或设 LITELLM_ENV_FILE）")
     env = read_env_file(ENV_PATH)
     master_key = env.get("LITELLM_MASTER_KEY", "")
     if not master_key:

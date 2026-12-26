@@ -16,6 +16,11 @@
   python build_unified_testset.py
   python build_unified_testset.py --samples <dir> --data-root <dir> --out <dir>
 
+默认路径全部相对脚本目录（可用环境变量覆盖，见 paths.py）：
+  --data-root  原始基准根（含 raw/、extracted/）= $ROUTING_BENCH_DATA 或 <脚本目录>/data
+  --samples    12-25 抽样 jsonl 目录            = $ROUTING_BENCH_SAMPLES 或 <data-root>/samples
+  --out        输出目录（routing_eval.jsonl + manifest.json）= $UNIFIED_OUT 或 <脚本目录>/unified
+
 依赖：pandas、numpy、pyarrow（只有构建时需要）。
 """
 import argparse
@@ -24,12 +29,16 @@ import hashlib
 import json
 import pickle
 import random
+import sys
 from datetime import datetime
 from pathlib import Path
 
-DEFAULT_DATA = Path(r"D:\data\litellm\routing_bench")
-DEFAULT_OUT = Path(r"D:\data\litellm\unified_eval")
-DEFAULT_SAMPLES = DEFAULT_DATA / "samples"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from paths import BENCH_DATA, default_samples, default_unified_out  # noqa: E402
+
+DEFAULT_DATA = BENCH_DATA
+DEFAULT_OUT = default_unified_out()
+DEFAULT_SAMPLES = default_samples(DEFAULT_DATA)
 
 SCHEMA_VERSION = "1.0"
 SEED = 42
@@ -419,7 +428,7 @@ def main():
 
     jsonl_path = out_dir / "routing_eval.jsonl"
     body = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n"
-    jsonl_path.write_text(body, encoding="utf-8")
+    jsonl_path.write_bytes(body.encode("utf-8"))
 
     by_bench = collections.Counter(r["source"]["benchmark"] for r in rows)
     by_type = collections.Counter(r["taxonomy"]["type"] for r in rows)
