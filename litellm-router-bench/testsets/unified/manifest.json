@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0",
+  "name": "routing_eval",
+  "generated_at": "2026-12-26T15:03:39",
+  "seed": 42,
+  "total": 324,
+  "by_benchmark": {
+    "LLMRouterBench": 85,
+    "RouterArena": 50,
+    "RouterBench": 89,
+    "RouterEval": 100
+  },
+  "by_type": {
+    "affective": 15,
+    "instruction": 44,
+    "knowledge": 105,
+    "language": 73,
+    "logic": 31,
+    "math": 42,
+    "tool": 14
+  },
+  "by_grader": {
+    "exact": 14,
+    "math_expr": 14,
+    "mcq_letter": 101,
+    "none": 184,
+    "numeric": 11
+  },
+  "tracks": {
+    "mock": 50,
+    "offline+mock": 274
+  },
+  "matrix_rows": 274,
+  "matrix_rows_with_cost": 174,
+  "gt_rows": 140,
+  "no_gt_rows": 184,
+  "file": "routing_eval.jsonl",
+  "bytes": 819746,
+  "sha256": "bcb8f9e7e5b84b1503039e1e7f7f28d8ccc56a87fc5b0581775dc5d7ef9c6164",
+  "build_stats": {
+    "rb_replay_verified": 100,
+    "excluded_mbpp": 11,
+    "re_prompt_verified": 100,
+    "llm_prompt_verified": 85,
+    "excluded_humaneval": 15
+  }
+}

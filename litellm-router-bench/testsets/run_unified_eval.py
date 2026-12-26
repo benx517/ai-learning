@@ -1,0 +1,827 @@
+"""统一路由评测运行器：offline 离线矩阵回放 + mock 网关实跑（直接使用当前 :4000）。
+
+用法：
+  python run_unified_eval.py --mode offline
+  python run_unified_eval.py --mode mock
+  python run_unified_eval.py --mode mock --configs single,shuffle --limit 30 --concurrency 4
+  python run_unified_eval.py --mode all
+
+要点：
+  - mock 模式会先备份 D:/data/litellm/config.yaml，逐配置替换为 mock 配置并 `docker restart litellm`，
+    结束后（含异常）在 finally 中恢复备份并重启校验。mock 上游由本脚本自动拉起（端口 4120），
+    网关容器经 host.docker.internal:4120 访问。
+  - 所有质量指标均为模拟口径（mode=mock, simulated_quality=true）：
+    有 ref_matrix 的 274 条按 `scores[min(K, len-1)] >= 0.5` 判定（K=落点部署 dK）；
+    RouterArena 50 条无矩阵，仅用 mock 上游的占位对错，不计入模拟质量对比。
+  - 不调用任何真实 LLM 上游；不读取上游 API Key（只用 master key 调本地网关管理接口）。
+"""
+import argparse
+import collections
+import concurrent.futures
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from graders import grade  # noqa: E402
+
+TESTSET = Path(r"D:\data\litellm\unified_eval\routing_eval.jsonl")
+OUT_DIR = Path(r"D:\data\litellm\unified_eval")
+REPORT_DIR = OUT_DIR / "reports"
+MOCK_HITS = OUT_DIR / "mock_hits.jsonl"
+CONFIG_PATH = Path(r"D:\data\litellm\config.yaml")
+ENV_PATH = Path(r"D:\data\litellm\litellm.env")
+BACKUP_ROOT = Path(r"D:\data\litellm\backup")
+GATEWAY = "http://127.0.0.1:4000"
+MOCK_PORT = 4120
+DEPLOY_BASE = f"http://host.docker.internal:{MOCK_PORT}/deploy"
+N_DEP = 10
+REAL_GROUPS = ["glm-free", "sf-free", "ms-free"]
+EXCLUDE_TYPES = {"mbpp", "code", "humaneval"}
+
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+# ----------------------------------------------------------------------------- io/http
+def http_json(url, method="GET", payload=None, key=None, timeout=30):
+    headers = {"User-Agent": "unified-eval/1.0"}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with _OPENER.open(req, timeout=timeout) as r:
+            raw = r.read().decode("utf-8", errors="replace") or "{}"
+            try:
+                body = json.loads(raw)
+            except Exception:
+                body = {"_raw": raw[:500]}
+            return r.status, body, {k.lower(): v for k, v in r.headers.items()}
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw or "{}")
+        except Exception:
+            body = {"_raw": raw[:500]}
+        return e.code, body, {k.lower(): v for k, v in e.headers.items()}
+    except Exception as e:
+        return 0, {"error": str(e)}, {}
+
+
+def read_env_file(path: Path):
+    out = {}
+    if not path.exists():
+        return out
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+def percentile(vals, p):
+    if not vals:
+        return 0.0
+    s = sorted(vals)
+    k = (len(s) - 1) * p / 100.0
+    lo, hi = int(k), min(int(k) + 1, len(s) - 1)
+    return s[lo] + (s[hi] - s[lo]) * (k - lo)
+
+
+def wait_gateway(key, expect_groups=None, timeout=180):
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        st, _, _ = http_json(GATEWAY + "/health/liveliness", timeout=3)
+        if st == 200:
+            if not expect_groups:
+                return True, ""
+            st2, body, _ = http_json(GATEWAY + "/v1/models", key=key, timeout=5)
+            if st2 == 200:
+                ids = {m.get("id") for m in (body.get("data") or []) if isinstance(m, dict)}
+                if set(expect_groups) <= ids:
+                    return True, ""
+                last = f"models missing: {sorted(set(expect_groups) - ids)}"
+            else:
+                last = f"/v1/models status={st2}"
+        else:
+            last = f"health status={st}"
+        time.sleep(1.0)
+    return False, last
+
+
+def restart_gateway():
+    p = subprocess.run(["docker", "restart", "litellm"], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=180)
+    return p.returncode, (p.stderr or "").strip()[:300]
+
+
+# ----------------------------------------------------------------------------- configs
+def _dep(group, k, id_=None, tag=None, params="", price=True, timeout=30):
+    tag = tag or f"d{k}"
+    seg = tag + ("__" + params if params else "")
+    entry = {
+        "model_name": group,
+        "litellm_params": {
+            "model": f"openai/mock-{k}",
+            "api_base": f"{DEPLOY_BASE}/{seg}/v1",
+            "api_key": "mock-key",
+            "timeout": timeout,
+        },
+        "model_info": {"id": id_ or f"d{k}"},
+    }
+    if price:
+        entry["model_info"]["input_cost_per_token"] = round(1e-6 * (k + 1), 12)
+        entry["model_info"]["output_cost_per_token"] = round(2e-6 * (k + 1), 12)
+    return entry
+
+
+def _plan(pid, title, mode, groups, model_list, router_settings, notes="", prices=True):
+    prices_map = {}
+    if prices:
+        for k in range(N_DEP):
+            prices_map[f"d{k}"] = (1e-6 * (k + 1), 2e-6 * (k + 1))
+    return {"id": pid, "title": title, "mode": mode, "groups": groups,
+            "model_list": model_list, "router_settings": router_settings,
+            "notes": notes, "prices": prices_map}
+
+
+def build_plans(type_route_k):
+    plans = []
+    # 0. 单部署基线：一个配置内 10 个单部署组
+    ml = [_dep(f"single-d{k}", k) for k in range(N_DEP)]
+    plans.append(_plan("single", "单部署基线（single-d0..d9，各 324 条）", "single_all",
+                       [f"single-d{k}" for k in range(N_DEP)], ml,
+                       {"routing_strategy": "simple-shuffle", "num_retries": 0},
+                       "每部署单独成组，验证模拟质量/延迟/成本基线"))
+    # 1. simple-shuffle
+    ml = [_dep("mock-pool", k) for k in range(N_DEP)]
+    plans.append(_plan("shuffle", "负载均衡 simple-shuffle（mock-pool 10 部署）", "fixed",
+                       ["mock-pool"], ml,
+                       {"routing_strategy": "simple-shuffle", "num_retries": 0},
+                       "均匀随机落点，作为 mock 路由对照基线"))
+    # 2. least-busy
+    plans.append(_plan("least_busy", "负载均衡 least-busy（mock-pool 10 部署）", "fixed",
+                       ["mock-pool"], [_dep("mock-pool", k) for k in range(N_DEP)],
+                       {"routing_strategy": "least-busy", "num_retries": 0},
+                       "按在途并发/最短队列选部署"))
+    # 3. latency-based：dK 注入递增延迟
+    lat_delays = [5, 15, 30, 60, 100, 150, 220, 300, 400, 500]
+    ml = [_dep("mock-pool", k, params=f"delay_ms={lat_delays[k]}") for k in range(N_DEP)]
+    plans.append(_plan("latency", "延迟感知 latency-based-routing（d0 最快 5ms → d9 最慢 500ms）", "fixed",
+                       ["mock-pool"], ml,
+                       {"routing_strategy": "latency-based-routing", "num_retries": 0},
+                       "部署延迟经 URL 参数 delay_ms 注入；延迟路由需若干请求预热"))
+    # 4. cost-based：部署定价 dK = 基准价 ×(K+1)
+    ml = [_dep("mock-pool", k) for k in range(N_DEP)]
+    plans.append(_plan("cost", "成本感知 cost-based-routing（d0 最便宜 → d9 最贵）", "fixed",
+                       ["mock-pool"], ml,
+                       {"routing_strategy": "cost-based-routing", "num_retries": 0},
+                       "虚拟定价：dK input=1e-6*(K+1), output=2e-6*(K+1) 每 token"))
+    # 5. type-route：按统一 type 分组，路由到离线 per-type 最优部署槽位
+    ml = []
+    types_present = sorted(type_route_k.keys())
+    for t in types_present:
+        ml.append(_dep(f"route-{t}", type_route_k[t]))
+    plans.append(_plan("type_route", "按类型路由 type-route（route-<type> → 离线 per-type 最优槽位）", "type",
+                       [f"route-{t}" for t in types_present], ml,
+                       {"routing_strategy": "simple-shuffle", "num_retries": 0},
+                       "分类器用真值 type 代替（oracle type）；映射见离线 type_best_choice: "
+                       + json.dumps(type_route_k, ensure_ascii=False)))
+    # 6. fallback：主部署必 429 → 回退到备用部署
+    ml = [_dep("mock-fb", 0, id_="d0", params="fail=429"),
+          _dep("mock-fb-backup", 1, id_="d1")]
+    plans.append(_plan("fallback", "可靠性 fallback（mock-fb d0 固定 429 → mock-fb-backup d1）", "fixed",
+                       ["mock-fb"], ml,
+                       {"routing_strategy": "simple-shuffle", "num_retries": 0,
+                        "fallbacks": [{"mock-fb": ["mock-fb-backup"]}]},
+                       "主组固定 429，验证跨组 fallback 成功率与归因"))
+    # 7. complexity_router（heuristic，本地规则，无 embedding）
+    ml = [_dep(f"single-d{k}", k) for k in range(4)]
+    ml.append({"model_name": "smart-router",
+               "litellm_params": {
+                   "model": "auto_router/complexity_router",
+                   "complexity_router_config": {
+                       "tiers": {"SIMPLE": "single-d0", "MEDIUM": "single-d1",
+                                 "COMPLEX": "single-d2", "REASONING": "single-d3"}}}})
+    plans.append(_plan("complexity", "auto 分类器 complexity_router（heuristic 4 档 → single-d0..d3）", "fixed",
+                       ["smart-router"], ml,
+                       {"routing_strategy": "simple-shuffle", "num_retries": 0},
+                       "本地规则打分（tokenCount/codePresence/...），档位映射到 d0..d3"))
+    return plans
+
+
+def render_config(plan):
+    cfg = {
+        "model_list": plan["model_list"],
+        "router_settings": plan["router_settings"],
+        "litellm_settings": {"drop_params": True},
+    }
+    return yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True)
+
+
+# ----------------------------------------------------------------------------- offline
+def _dep_score(row, k):
+    sc = row["ref_matrix"]["scores"]
+    return float(sc[min(k, len(sc) - 1)])
+
+
+def _dep_cost(row, k):
+    cs = (row.get("ref_matrix") or {}).get("costs")
+    if not cs:
+        return None
+    return float(cs[min(k, len(cs) - 1)])
+
+
+def _choose_k(rows_subset, use_cost=False):
+    best = None
+    for k in range(N_DEP):
+        vals = [_dep_score(r, k) for r in rows_subset]
+        m = sum(vals) / len(vals) if vals else 0.0
+        cost = math.inf
+        if use_cost:
+            cs = [_dep_cost(r, k) for r in rows_subset]
+            if cs and all(c is not None for c in cs):
+                cost = sum(cs) / len(cs)
+        key = (-m, cost, k)
+        if best is None or key < best[0]:
+            best = (key, k)
+    return best[1]
+
+
+def evaluate_rows(rows, label=""):
+    n = len(rows)
+    if n == 0:
+        return None
+    has_cost = all(r["ref_matrix"].get("costs") for r in rows)
+
+    def mean(xs):
+        xs = list(xs)
+        return sum(xs) / len(xs) if xs else 0.0
+
+    random_acc = mean(mean(r["ref_matrix"]["scores"]) for r in rows)
+    oracle_acc = mean(max(r["ref_matrix"]["scores"]) for r in rows)
+
+    # best single (one K for all rows)
+    single_accs = {k: mean(_dep_score(r, k) for r in rows) for k in range(N_DEP)}
+    best_single_k = max(range(N_DEP), key=lambda k: (single_accs[k], -k))
+    best_single = single_accs[best_single_k]
+
+    groups = collections.defaultdict(list)
+    for r in rows:
+        groups[r["taxonomy"]["type"]].append(r)
+    type_choice = {}
+    for t, grp in sorted(groups.items()):
+        type_choice[t] = _choose_k(grp, use_cost=has_cost)
+
+    insample = mean(_dep_score(r, type_choice[r["taxonomy"]["type"]]) for r in rows)
+
+    # leave-one-out
+    loo_vals = []
+    for r in rows:
+        grp = groups[r["taxonomy"]["type"]]
+        others = [x for x in grp if x is not r]
+        if others:
+            k = _choose_k(others, use_cost=has_cost)
+        else:
+            k = max(range(N_DEP), key=lambda kk: (_dep_score(r, kk), -kk))
+        loo_vals.append(_dep_score(r, k))
+    loo = mean(loo_vals)
+
+    out = {
+        "label": label, "n": n, "types": len(groups),
+        "random": round(random_acc, 4),
+        "best_single": round(best_single, 4), "best_single_k": best_single_k,
+        "type_best_insample": round(insample, 4),
+        "type_best_loo": round(loo, 4),
+        "oracle": round(oracle_acc, 4),
+        "type_best_choice": type_choice,
+        "groups_n": {t: len(g) for t, g in sorted(groups.items())},
+    }
+    if has_cost:
+        # 成本：random / loo / oracle(同分取最便宜)
+        c_random = mean(mean(r["ref_matrix"]["costs"]) for r in rows)
+
+        def loo_cost(x):
+            grp = groups[x["taxonomy"]["type"]]
+            others = [y for y in grp if y is not x]
+            k = _choose_k(others, use_cost=True) if others else 0
+            return _dep_cost(x, k)
+
+        c_loo = mean(loo_cost(r) for r in rows)
+        c_oracle = mean(
+            min(r["ref_matrix"]["costs"][j] for j, v in enumerate(r["ref_matrix"]["scores"])
+                if abs(v - max(r["ref_matrix"]["scores"])) < 1e-9)
+            for r in rows)
+        out["cost"] = {
+            "random": round(c_random, 6),
+            "type_best_loo": round(c_loo, 6),
+            "oracle_min": round(c_oracle, 6),
+            "cost_per_correct_random": round(c_random / random_acc, 6) if random_acc else None,
+            "cost_per_correct_loo": round(c_loo / loo, 6) if loo else None,
+            "cost_per_correct_oracle": round(c_oracle / oracle_acc, 6) if oracle_acc else None,
+        }
+    return out
+
+
+def run_offline(rows):
+    matrix = [r for r in rows if (r.get("ref_matrix") or {}).get("scores")]
+    res = {"overall": evaluate_rows(matrix, "全部有矩阵样本")}
+    cost_rows = [r for r in matrix if r["ref_matrix"].get("costs")]
+    res["cost_subset"] = evaluate_rows(cost_rows, "带成本子集(RB+LLM)") if cost_rows else None
+    per_bench = {}
+    for b in ("RouterBench", "RouterEval", "LLMRouterBench"):
+        sub = [r for r in matrix if r["source"]["benchmark"] == b]
+        if sub:
+            per_bench[b] = evaluate_rows(sub, b)
+    res["per_benchmark"] = per_bench
+    # per type
+    per_type = {}
+    groups = collections.defaultdict(list)
+    for r in matrix:
+        groups[r["taxonomy"]["type"]].append(r)
+    for t, grp in sorted(groups.items()):
+        best_k = res["overall"]["type_best_choice"].get(t)
+        per_type[t] = {
+            "n": len(grp),
+            "random": round(sum(sum(r["ref_matrix"]["scores"]) / len(r["ref_matrix"]["scores"]) for r in grp) / len(grp), 4),
+            "type_best_choice_k": best_k,
+            "type_best_acc": round(sum(_dep_score(r, best_k) for r in grp) / len(grp), 4) if best_k is not None else None,
+        }
+    res["per_type"] = per_type
+    res["type_route_k"] = {t: v["type_best_choice_k"] for t, v in per_type.items()}
+    return res
+
+
+# ----------------------------------------------------------------------------- mock run
+def ensure_mock(proc_holder):
+    st, body, _ = http_json(f"http://127.0.0.1:{MOCK_PORT}/health", timeout=3)
+    if st == 200:
+        return None
+    log = open(OUT_DIR / "mock_upstream.log", "w", encoding="utf-8")
+    p = subprocess.Popen(
+        [sys.executable, str(HERE / "mock_upstream.py"), "--port", str(MOCK_PORT),
+         "--testset", str(TESTSET), "--hits", str(MOCK_HITS)],
+        stdout=log, stderr=subprocess.STDOUT)
+    proc_holder.append(p)
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        st, _, _ = http_json(f"http://127.0.0.1:{MOCK_PORT}/health", timeout=2)
+        if st == 200:
+            return p
+        time.sleep(0.5)
+    raise RuntimeError("mock upstream not ready on port %d" % MOCK_PORT)
+
+
+def parse_dep(res):
+    for f in ("served", "api_base"):
+        s = str(res.get(f) or "")
+        m = re.search(r"(?:^|[^a-z])d(\d+)(?:$|[^0-9])", s) or re.search(r"/deploy/d(\d+)", s)
+        if m:
+            return int(m.group(1))
+    s = str(res.get("content") or "")
+    m = re.search(r"\[mock:([^\]]*)\]", s) or re.search(r"\[mock:(d\d+)", s)
+    if m:
+        mm = re.search(r"d(\d+)", m.group(0))
+        if mm:
+            return int(mm.group(1))
+    return None
+
+
+def sim_correct_for(row, k):
+    rm = row.get("ref_matrix") or {}
+    sc = rm.get("scores") or []
+    if not sc or k is None:
+        return None
+    return 1 if float(sc[min(k, len(sc) - 1)]) >= 0.5 else 0
+
+
+def _one_request(pair, key, timeout):
+    model, row = pair
+    payload = {"model": model, "messages": row["prompt"]["messages"], "user": row["id"]}
+    t0 = time.perf_counter()
+    st, body, hdrs = http_json(GATEWAY + "/v1/chat/completions", "POST", payload, key, timeout=timeout)
+    ms = (time.perf_counter() - t0) * 1000.0
+    content, usage = "", {}
+    if isinstance(body, dict):
+        try:
+            content = body["choices"][0]["message"]["content"]
+        except Exception:
+            content = ""
+        usage = body.get("usage") or {}
+        err = ""
+        if st != 200:
+            e = body.get("error")
+            err = json.dumps(e, ensure_ascii=False)[:200] if e is not None else str(body)[:200]
+    else:
+        err = str(body)[:200]
+    res = {"model": model, "id": row["id"], "status": st, "ms": ms, "content": content[:400],
+           "error": err, "served": hdrs.get("x-litellm-model-id", ""),
+           "api_base": hdrs.get("x-litellm-model-api-base", ""),
+           "pt": int(usage.get("prompt_tokens") or 0),
+           "ct": int(usage.get("completion_tokens") or 0)}
+    res["k"] = parse_dep(res)
+    return res
+
+
+def run_plan_tasks(plan, rows, key, concurrency, timeout, limit=None):
+    tasks = build_tasks(plan, rows, limit)
+    t0 = time.perf_counter()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, concurrency)) as ex:
+        results = list(ex.map(lambda pair: _one_request(pair, key, timeout), tasks))
+    elapsed = time.perf_counter() - t0
+    return results, elapsed
+
+
+def build_tasks(plan, rows, limit=None):
+    rs = rows[:limit] if limit else rows
+    tasks = []
+    if plan["mode"] == "single_all":
+        for g in plan["groups"]:
+            for r in rs:
+                tasks.append((g, r))
+    elif plan["mode"] == "fixed":
+        g = plan["groups"][0]
+        for r in rs:
+            tasks.append((g, r))
+    elif plan["mode"] == "type":
+        for r in rs:
+            tasks.append((f"route-{r['taxonomy']['type']}", r))
+    else:
+        raise ValueError(plan["mode"])
+    return tasks
+
+
+def summarize(plan, results, elapsed, rows):
+    by_id = {r["id"]: r for r in rows}
+    n = len(results)
+    ok = [x for x in results if x["status"] == 200]
+    err = n - len(ok)
+
+    matrix = [x for x in results if (by_id[x["id"]].get("ref_matrix") or {}).get("scores")]
+    arena = [x for x in results if x not in matrix]
+
+    sim_vals = []
+    per_type_ok = collections.defaultdict(lambda: [0, 0])
+    link_ok = link_n = 0
+    served = collections.Counter()
+    cost_rows = []
+    prices = plan.get("prices") or {}
+
+    for x in results:
+        r = by_id[x["id"]]
+        served[str(x.get("served") or "?")] += 1
+        k = x.get("k")
+        sc = sim_correct_for(r, k) if x["status"] == 200 else None
+        if (r.get("ref_matrix") or {}).get("scores"):
+            v = 1 if sc == 1 else 0
+            sim_vals.append(v)
+            t = r["taxonomy"]["type"]
+            per_type_ok[t][0] += v
+            per_type_ok[t][1] += 1
+        if x["status"] == 200:
+            g = grade(r, x["content"])
+            exp = sim_correct_for(r, k)
+            if g["graded"] and exp is not None:
+                link_n += 1
+                link_ok += int(int(g["correct"]) == int(exp))
+            if k is not None and f"d{k}" in prices:
+                ic, oc = prices[f"d{k}"]
+                c = x["pt"] * ic + x["ct"] * oc
+                cost_rows.append(c)
+
+    lat = [x["ms"] for x in ok]
+    sim_acc = sum(sim_vals) / len(sim_vals) if sim_vals else None
+    cost_total = sum(cost_rows)
+    cost_req = (cost_total / len(cost_rows)) if cost_rows else None
+    sim_correct_cnt = sum(sim_vals)
+    cost_correct = (cost_total / sim_correct_cnt) if (cost_rows and sim_correct_cnt) else None
+
+    arena_ok = [x for x in arena if x["status"] == 200]
+    arena_placeholder_acc = None
+    if arena_ok:
+        vals = []
+        for x in arena_ok:
+            vals.append(1 if x["content"] and x["content"] != "" else 0)
+        # 占位口径：mock 上游按 md5 门限判对错，内容非空即视为返回；真实占位正确率见 mock_hits
+        arena_placeholder_acc = None
+
+    out = {
+        "id": plan["id"], "title": plan["title"], "notes": plan.get("notes", ""),
+        "strategy": plan["router_settings"].get("routing_strategy"),
+        "requests": n, "ok": len(ok), "errors": err,
+        "error_rate": round(err / n, 4) if n else None,
+        "elapsed_s": round(elapsed, 2),
+        "rps": round(len(ok) / elapsed, 1) if elapsed > 0 else None,
+        "p50_ms": round(percentile(lat, 50), 1), "p95_ms": round(percentile(lat, 95), 1),
+        "p99_ms": round(percentile(lat, 99), 1),
+        "sim_n": len(sim_vals), "sim_accuracy": (round(sim_acc, 4) if sim_acc is not None else None),
+        "sim_correct": sim_correct_cnt,
+        "cost_per_req": (round(cost_req, 8) if cost_req is not None else None),
+        "cost_per_correct": (round(cost_correct, 8) if cost_correct is not None else None),
+        "link_check": {"n": link_n, "agree": link_ok,
+                       "rate": round(link_ok / link_n, 4) if link_n else None},
+        "served": dict(served.most_common(12)),
+        "served_distinct": len(served),
+        "per_type_sim": {t: {"n": v[1], "acc": round(v[0] / v[1], 4) if v[1] else None}
+                         for t, v in sorted(per_type_ok.items())},
+        "sample_errors": [{"id": x["id"], "model": x["model"], "status": x["status"], "error": x["error"]}
+                          for x in results if x["status"] != 200][:5],
+        "arena_placeholder_n": len(arena),
+    }
+
+    if plan["mode"] == "single_all":
+        by_group = collections.defaultdict(list)
+        for x in results:
+            by_group[x["model"]].append(x)
+        per_group = {}
+        for g, xs in by_group.items():
+            sub_ok = [x for x in xs if x["status"] == 200]
+            sims = []
+            for x in xs:
+                r = by_id[x["id"]]
+                if (r.get("ref_matrix") or {}).get("scores"):
+                    sims.append(1 if x["status"] == 200 and sim_correct_for(r, x.get("k")) == 1 else 0)
+            lg = [x["ms"] for x in sub_ok]
+            per_group[g] = {
+                "n": len(xs), "ok": len(sub_ok),
+                "sim_accuracy": round(sum(sims) / len(sims), 4) if sims else None,
+                "p50_ms": round(percentile(lg, 50), 1), "p95_ms": round(percentile(lg, 95), 1),
+                "served": dict(collections.Counter(str(x.get("served") or "?") for x in xs)),
+            }
+        out["per_group"] = per_group
+    return out
+
+
+# ----------------------------------------------------------------------------- report
+def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note, restore_ok, args):
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    md_path = REPORT_DIR / f"unified_{ts}.md"
+    js_path = REPORT_DIR / f"unified_{ts}.json"
+
+    L = []
+    L += ["# 统一路由评测报告（offline + mock）", "",
+          f"- 时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}；范围：**offline + mock，无真实 LLM 调用**",
+          "- 口径声明：mock 质量均为**模拟口径**（`mode=mock, simulated_quality=true`），按 `ref_matrix` 逐样本判定，不代表任何真实模型能力",
+          f"- 测试集：`{TESTSET}`，{manifest['total']} 条（有矩阵 {manifest['matrix_rows']} / 有 GT {manifest['gt_rows']} / RouterArena 占位 {manifest['total'] - manifest['matrix_rows']}），sha256 `{manifest['sha256'][:16]}…`",
+          f"- 网关：当前 `{GATEWAY}`（容器 `litellm`）；mock 上游：本机 `:{MOCK_PORT}`（容器经 host.docker.internal 访问）",
+          f"- 并发：{args.concurrency}；超时：{args.timeout}s；限定样本：{args.limit or '全部'}",
+          f"- 配置备份与恢复：{backup_note}；结束恢复校验：{'OK' if restore_ok else 'FAILED（请按 §6.1 手动恢复）'}",
+          "",
+          ]
+
+    if offline:
+        ov = offline["overall"]
+        L += ["## 1. 离线矩阵回放（274 条有矩阵样本；部署槽位口径：部署 dK 取该样本 models 第 K 个，越界取最后一个）", "",
+              "| 策略 | 模拟准确率 | 说明 |", "|---|---|---|",
+              f"| Random（逐题均匀期望） | {ov['random']*100:.1f}% | mean(mean(scores)) |",
+              f"| Best-Single（固定 d{ov['best_single_k']}） | {ov['best_single']*100:.1f}% | 全样本最优单槽位 |",
+              f"| Type-Best (in-sample) | {ov['type_best_insample']*100:.1f}% | 每统一 type 选最优 dK（乐观上界） |",
+              f"| Type-Best LOO | {ov['type_best_loo']*100:.1f}% | 每条用同 type 其余样本选 dK |",
+              f"| Oracle | {ov['oracle']*100:.1f}% | 逐题最高分 |",
+              ""]
+        cost_sub = offline.get("cost_subset")
+        if cost_sub and "cost" in cost_sub:
+            c = cost_sub["cost"]
+            L += [f"**成本（{cost_sub['n']} 条带成本样本：RB 89 + LLM 85；用基准原始 total_cost，RE 无成本不参与）**", "",
+                  "| 策略 | 模拟准确率 | 平均成本/请求 | 成本/正确 |", "|---|---|---|---|",
+                  f"| Random | {cost_sub['random']*100:.1f}% | ${c['random']:.6f} | ${c['cost_per_correct_random']:.6f} |",
+                  f"| Type-Best LOO | {cost_sub['type_best_loo']*100:.1f}% | ${c['type_best_loo']:.6f} | ${c['cost_per_correct_loo']:.6f} |",
+                  f"| Oracle（同分取最便宜） | {cost_sub['oracle']*100:.1f}% | ${c['oracle_min']:.6f} | ${c['cost_per_correct_oracle']:.6f} |",
+                  ""]
+        L += ["**统一 type 的离线最优槽位（用于 type-route 配置）**", "",
+              "| 统一 type | 样本 | Random | Type-Best 槽位 | Type-Best 准确率 |", "|---|---|---|---|---|"]
+        for t, v in offline["per_type"].items():
+            L.append(f"| {t} | {v['n']} | {v['random']*100:.1f}% | d{v['type_best_choice_k']} | {v['type_best_acc']*100:.1f}% |")
+        L += ["", "**分基准（统一集内，槽位口径）**", "",
+              "| 基准 | 样本 | Random | Best-Single | Type-Best(in) | Type-Best LOO | Oracle |", "|---|---|---|---|---|---|---|"]
+        for b, m in offline["per_benchmark"].items():
+            L.append(f"| {b} | {m['n']} | {m['random']*100:.1f}% | {m['best_single']*100:.1f}% (d{m['best_single_k']}) | "
+                     f"{m['type_best_insample']*100:.1f}% | {m['type_best_loo']*100:.1f}% | {m['oracle']*100:.1f}% |")
+        L.append("")
+
+    if mock_results:
+        L += ["## 2. Mock 网关实跑（当前 :4000；质量=模拟口径）", "",
+              "| 配置 | 请求 | 错误率 | 模拟准确率(274) | P50/P95/P99 ms | cost/req | cost/correct | Link 核对 | 落点部署数 |",
+              "|---|---|---|---|---|---|---|---|---|"]
+        for r in mock_results:
+            sim = f"{r['sim_accuracy']*100:.1f}%" if r["sim_accuracy"] is not None else "—"
+            ll = (f"{r['link_check']['agree']}/{r['link_check']['n']} ({r['link_check']['rate']*100:.1f}%)"
+                  if r["link_check"]["n"] else "—")
+            cr = f"${r['cost_per_req']:.6f}" if r["cost_per_req"] is not None else "—"
+            cc = f"${r['cost_per_correct']:.6f}" if r["cost_per_correct"] is not None else "—"
+            L.append(f"| {r['title']} | {r['requests']} | {r['error_rate']*100:.1f}% | {sim} | "
+                     f"{r['p50_ms']:.0f}/{r['p95_ms']:.0f}/{r['p99_ms']:.0f} | {cr} | {cc} | {ll} | {r['served_distinct']} |")
+        L.append("")
+
+        for r in mock_results:
+            L += [f"### {r['title']}", "",
+                  f"- 策略：`{r['strategy']}`；{r['notes']}",
+                  f"- 请求 {r['requests']}（成功 {r['ok']}，失败 {r['errors']}），耗时 {r['elapsed_s']}s，RPS {r['rps']}",
+                  f"- 落点分布（x-litellm-model-id）：`{r['served']}`",
+                  f"- 分类型模拟准确率：`{ {t: (round(v['acc']*100, 1) if v['acc'] is not None else None) for t, v in r['per_type_sim'].items()} }`"]
+            if r.get("per_group"):
+                L += ["", "| 单部署组 | 请求 | 模拟准确率 | P50/P95 ms | 实际落点 |", "|---|---|---|---|---|"]
+                for g, v in r["per_group"].items():
+                    sg = v["sim_accuracy"]
+                    sg_s = f"{sg*100:.1f}%" if sg is not None else "—"
+                    L.append(f"| {g} | {v['n']} | {sg_s} | {v['p50_ms']:.0f}/{v['p95_ms']:.0f} | `{v['served']}` |")
+            if r["sample_errors"]:
+                L += ["", "失败样例（最多 5 条）："]
+                for e in r["sample_errors"]:
+                    L.append(f"- `{e['id']}` model={e['model']} status={e['status']} err={e['error'][:120]}")
+            L.append("")
+
+    if ladder:
+        L += ["## 3. 并发阶梯（shuffle 配置，同 324 条）", "",
+              "| 并发 | 请求 | 错误 | 耗时 s | RPS | P50 ms | P95 ms | P99 ms |", "|---|---|---|---|---|---|---|---|"]
+        for c, v in ladder.items():
+            L.append(f"| {c} | {v['n']} | {v['errors']} | {v['elapsed_s']} | {v['rps']} | {v['p50_ms']} | {v['p95_ms']} | {v['p99_ms']} |")
+        L.append("")
+
+    L += ["## 4. 口径与限制", "",
+          "- 离线矩阵：deployment 槽位 dK = 样本 `ref_matrix` 第 K 个模型（越界取最后一个），与 mock 部署 dK 完全同一口径；",
+          "  Type-Best 为 in-sample 乐观估计，LOO 为留一估计；离线成本用基准自带 total_cost（RE 无成本）。",
+          "- mock 模拟质量：274 条有矩阵样本按 `scores[min(K, len-1)] >= 0.5` 判定（确定性）；RouterArena 50 条无矩阵，",
+          "  mock 上游按 md5 门限占位（约 70%），只验证链路，不计入模拟质量对比（sim_n=274）。",
+          "- 指标口径：`模拟准确率(274)` = 正确数 / 274（HTTP 失败记 0）；`Link 核对` = mock 返回内容经 `graders.py` 判分与模拟标记的一致率（验证判分链路）；",
+          "  `cost/req` 用配置里的虚拟定价（dK input=1e-6*(K+1)、output=2e-6*(K+1)）乘响应 usage 计算，仅用于验证成本路由/统计，不是真实价格。",
+          "- latency 配置注入了延迟（d0=5ms … d9=500ms），P50/P95 偏高属预期；latency-based-routing 需要若干请求预热。",
+          "- 本报告不包含 T01~T10 的机制回归结果（那套仍在 `run_bench.py` 独立运行）。",
+          "- 报告由 `testsets/run_unified_eval.py` 生成；配置模板、mock 上游与 grader 同目录。", ""]
+
+    md_path.write_text("\n".join(L), encoding="utf-8")
+    js_path.write_text(json.dumps({
+        "ts": ts, "args": vars(args), "scope": "offline+mock",
+        "simulated_quality": True,
+        "manifest": {k: manifest.get(k) for k in ("total", "matrix_rows", "gt_rows", "sha256", "by_type", "by_benchmark")},
+        "offline": offline, "mock": mock_results, "ladder": ladder,
+        "restore_ok": restore_ok, "backup_note": backup_note,
+    }, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    return md_path, js_path
+
+
+# ----------------------------------------------------------------------------- main
+def main():
+    global TESTSET
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", choices=["offline", "mock", "all"], default="all")
+    ap.add_argument("--testset", default=str(TESTSET))
+    ap.add_argument("--concurrency", type=int, default=8)
+    ap.add_argument("--timeout", type=int, default=30)
+    ap.add_argument("--limit", type=int, default=0, help="只跑前 N 条（调试）")
+    ap.add_argument("--configs", default="all",
+                    help="mock 配置子集，逗号分隔: single,shuffle,least_busy,latency,cost,type_route,fallback,complexity")
+    ap.add_argument("--no-ladder", action="store_true")
+    args = ap.parse_args()
+
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+
+    TESTSET = Path(args.testset)
+    manifest_path = TESTSET.parent / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+    rows = [json.loads(l) for l in TESTSET.read_text(encoding="utf-8").splitlines() if l.strip()]
+    matrix_rows = [r for r in rows if (r.get("ref_matrix") or {}).get("scores")]
+    if not manifest:
+        manifest = {"total": len(rows), "matrix_rows": len(matrix_rows),
+                    "gt_rows": sum(1 for r in rows if r["answer"].get("type") not in (None, "none")),
+                    "sha256": hashlib.sha256(TESTSET.read_bytes()).hexdigest()}
+
+    offline = None
+    if args.mode in ("offline", "all"):
+        offline = run_offline(rows)
+        print(f"[offline] n={offline['overall']['n']} random={offline['overall']['random']:.3f} "
+              f"loo={offline['overall']['type_best_loo']:.3f} oracle={offline['overall']['oracle']:.3f}")
+    if args.mode == "offline":
+        md, js = write_report(ts, rows, manifest, offline, [], None, "未切换（纯离线）", True, args)
+        print(f"[REPORT] {md}\n[REPORT] {js}")
+        return
+
+    # ---------- mock ----------
+    env = read_env_file(ENV_PATH)
+    master_key = env.get("LITELLM_MASTER_KEY", "")
+    if not master_key:
+        raise SystemExit("LITELLM_MASTER_KEY not found in " + str(ENV_PATH))
+
+    # 计算 type-route 映射（Loo-free 的 in-sample type best）
+    if offline is None:
+        offline = run_offline(rows)
+    type_route_k = offline["type_route_k"]
+
+    plans = build_plans(type_route_k)
+    wanted = None if args.configs.strip() == "all" else {x.strip() for x in args.configs.split(",") if x.strip()}
+    if wanted:
+        plans = [p for p in plans if p["id"] in wanted]
+
+    # 1) 备份当前配置
+    bdir = BACKUP_ROOT / f"eval-{ts}"
+    bdir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(CONFIG_PATH, bdir / "config.yaml")
+    shutil.copyfile(CONFIG_PATH, bdir / "config.yaml.orig")
+    orig_sha = hashlib.sha256(CONFIG_PATH.read_bytes()).hexdigest()
+    (bdir / "sha256.txt").write_text(f"{orig_sha}  config.yaml\n", encoding="utf-8")
+    backup_note = f"切换前自动备份 `{bdir / 'config.yaml'}` (sha256 {orig_sha[:12]}…)"
+    print(f"[backup] {bdir} sha256={orig_sha[:12]}")
+
+    mock_procs = []
+    mock_results = []
+    ladder = None
+    restore_ok = False
+    try:
+        ensure_mock(mock_procs)
+        print(f"[mock] upstream ready on :{MOCK_PORT}")
+
+        for plan in plans:
+            yaml_text = render_config(plan)
+            (bdir / f"{plan['id']}.yaml").write_text(yaml_text, encoding="utf-8")
+            CONFIG_PATH.write_text(yaml_text, encoding="utf-8")
+            rc, msg = restart_gateway()
+            expect_groups = sorted({m["model_name"] for m in plan["model_list"]})
+            ok, why = wait_gateway(master_key, expect_groups, timeout=180)
+            print(f"[cfg {plan['id']}] restart rc={rc} ready={ok} {why}", flush=True)
+            if not ok:
+                mock_results.append({"id": plan["id"], "title": plan["title"], "notes": plan.get("notes", ""),
+                                     "strategy": plan["router_settings"].get("routing_strategy"),
+                                     "skipped": True, "reason": f"gateway not ready: {why} / {msg}",
+                                     "requests": 0, "ok": 0, "errors": 0, "error_rate": None,
+                                     "elapsed_s": 0, "rps": None, "p50_ms": 0, "p95_ms": 0, "p99_ms": 0,
+                                     "sim_n": 0, "sim_accuracy": None, "sim_correct": 0,
+                                     "cost_per_req": None, "cost_per_correct": None,
+                                     "link_check": {"n": 0, "agree": 0, "rate": None},
+                                     "served": {}, "served_distinct": 0, "per_type_sim": {},
+                                     "sample_errors": [], "per_group": {}})
+                continue
+            http_json(f"http://127.0.0.1:{MOCK_PORT}/reset", timeout=5)
+            results, elapsed = run_plan_tasks(plan, rows, master_key, args.concurrency, args.timeout,
+                                              limit=args.limit or None)
+            summ = summarize(plan, results, elapsed, rows)
+            mock_results.append(summ)
+            print(f"[done {plan['id']}] n={summ['requests']} err={summ['errors']} "
+                  f"sim={summ['sim_accuracy']} p95={summ['p95_ms']}ms served={summ['served']}", flush=True)
+
+            if plan["id"] == "shuffle" and not args.no_ladder and not args.limit:
+                ladder = {}
+                for c in (1, 2, 4, 8, 16):
+                    http_json(f"http://127.0.0.1:{MOCK_PORT}/reset", timeout=5)
+                    rs, el = run_plan_tasks(plan, rows, master_key, c, args.timeout)
+                    ok_rs = [x for x in rs if x["status"] == 200]
+                    lg = [x["ms"] for x in ok_rs]
+                    ladder[str(c)] = {
+                        "n": len(rs), "errors": len(rs) - len(ok_rs), "elapsed_s": round(el, 2),
+                        "rps": round(len(ok_rs) / el, 1) if el > 0 else None,
+                        "p50_ms": round(percentile(lg, 50), 1),
+                        "p95_ms": round(percentile(lg, 95), 1),
+                        "p99_ms": round(percentile(lg, 99), 1),
+                    }
+                    print(f"[ladder c={c}] {ladder[str(c)]}", flush=True)
+    finally:
+        # 恢复备份配置并重启
+        try:
+            shutil.copyfile(bdir / "config.yaml", CONFIG_PATH)
+            rc, msg = restart_gateway()
+            ok, why = wait_gateway(master_key, REAL_GROUPS, timeout=180)
+            restore_ok = bool(ok)
+            print(f"[restore] rc={rc} ok={ok} {why}", flush=True)
+        except Exception as e:
+            print(f"[restore] FAILED: {e}", flush=True)
+            restore_ok = False
+        for p in mock_procs:
+            try:
+                p.terminate()
+                p.wait(timeout=5)
+            except Exception:
+                pass
+
+    md, js = write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note, restore_ok, args)
+    print("\n===== SUMMARY =====")
+    for r in mock_results:
+        if r.get("skipped"):
+            print(f"{r['id']:<12} SKIPPED: {r.get('reason')}")
+        else:
+            print(f"{r['id']:<12} n={r['requests']} err={r['errors']} sim={r['sim_accuracy']} "
+                  f"p95={r['p95_ms']}ms served={list(r['served'].keys())[:4]}")
+    print(f"[REPORT] {md}\n[REPORT] {js}\n[restore_ok] {restore_ok}")
+
+
+if __name__ == "__main__":
+    main()

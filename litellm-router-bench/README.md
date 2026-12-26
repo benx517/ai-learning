@@ -15,13 +15,14 @@ litellm-router-bench/
   run_bench.py               路由用例执行器（标准库）+ 报告
   run_quality.py             真实上游质量评测（GSM8K 数值 / MCQ 字母匹配，标准库）
   run_routing_bench.py       路由专项基准抽样与离线矩阵评测（需 pandas/numpy/pyarrow）
+  testsets/                  统一路由测试集（324 条）+ mock 评测脚本（build_unified_testset / mock_upstream / graders / run_unified_eval，详见 testsets/README.md）
   configs/                   8 套 LiteLLM 路由配置（01~08）
   datasets/                  随仓库附带：pool.jsonl（670 条）、raw/（原始文件 3.3MB）、datasets_manifest.json
     active.yaml              当前生效配置（运行时生成，gitignore）
     mock_hits.jsonl          落点日志（运行时生成，gitignore）
     postgres/                bench PG 数据（运行时生成，gitignore）
   samples/                   抽样样本：routerbench_100 / routereval_100 / llmrouterbench_100 / routerarena_50（jsonl）
-  reports/                   样例报告 sample_report_*、sample_quality_report_*、sample_routing_report_*
+  reports/                   样例报告 sample_report_*、sample_quality_report_*、sample_routing_report_*、sample_unified_*
 ```
 
 运行时数据全部落 `datasets/`（容器 `./datasets:/app/bench` 挂载读写）；报告落 `reports/report_<ts>.{md,json}`（`report_*` 已 gitignore）。
@@ -176,6 +177,34 @@ api_base: http://litellm_mock:8000/deploy/small__max_input_tokens=100/v1
 - RouterEval 的 LOO 低于 Random，源于其 12 个任务各仅 8~9 条、池内 10 个模型分数高度同质且大量并列（同分时选对无区分度）；该基准在 100 条量级仅适合观察「同质模型下路由选择无增益」。
 - RouterBench 成本：Random 52.8% / $0.001405，LOO 62.6% / $0.003036，Oracle（同分取最便宜）88.9% / $0.000584。LLMRouterBench 成本含 0 成本开源模型：Random 52.2% / $0.016621，LOO 70.0% / $0.011511，Oracle 96.0% / $0.006842。
 - 在线 RouterArena 50 条只覆盖可自动判分选择题子集（5,946/8,400），未含开放问答；难度 easy 31 / medium 17 / hard 2。本次仅抽样、未用生产网关实跑，报告预留 RouterArenaLive 展示位。
+
+### 统一测试集 + mock 路由评测（2026-12-26）
+
+把 4 个基准合并成单个 `testsets/unified/routing_eval.jsonl`（324 条：去 code，RB89+RE100+LLM85+Arena50；274 条内嵌 `ref_matrix`、140 条有 GT），在当前 `:4000` 网关上用本地 mock 上游做**不调真实 LLM** 的路由评测。完整步骤见 `../docs/统一路由测试集与评测实施指南.md`，样例报告 `reports/sample_unified_20261226-151702.md`。
+
+```bash
+cd testsets
+python build_unified_testset.py              # 生成 unified/routing_eval.jsonl + manifest.json
+python run_unified_eval.py --mode offline    # 离线矩阵回放（274 条）
+python run_unified_eval.py --mode mock --concurrency 8   # 8 配置 mock 实跑（自动备份/恢复 :4000 配置，约 12 分钟）
+```
+
+实测（mock 模拟口径，`simulated_quality=true`；324 条/配置，错误率均 0%）：
+
+| 配置 | 模拟准确率(274) | 落点 | 说明 |
+|---|---|---|---|
+| single（single-d0..d9） | 59.6%（52.2%~68.2%） | 各 324 | 单部署基线 |
+| shuffle | 58.8% | 10 部署分散 | 对照基线，≈离线 Random 58.4% |
+| least_busy | 60.2% | 均匀 | 最短队列 |
+| latency | 56.6% | d0 243/324 | 注入 d0=5ms…d9=500ms |
+| cost | 58.0% | d0 324/324 | 虚拟定价 dK 递增 |
+| type_route | 76.3% | 6 个最优槽位 | 按统一 type 路由（+17.5pp） |
+| fallback | 55.5% | 全 d1，0 错误 | 主组固定 429 自动回退 |
+| complexity | 56.2% | d0 190/d1 87/d3 32/d2 15 | heuristic `complexity_router` 4 档 |
+
+- 离线（274 条）：Random 58.4% / Best-Single 65.9% / Type-Best(in) 73.5% / LOO 72.1% / Oracle 94.1%。
+- 并发阶梯（shuffle）：并发 1→16 RPS 19.5→21.5，P50 48→742ms（网关单请求开销约 48ms，吞吐上限约 21 rps）。
+- 边界：mock 只验证路由/网关机制；真实模型质量、真实延迟/限流/计费必须 live。T01~T10 机制回归仍由 `run_bench.py` 独立承担（不并入统一报告）。
 
 ## 7. 配置要点
 
