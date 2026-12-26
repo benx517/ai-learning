@@ -18,8 +18,9 @@ URL 约定（与旧 mock_upstream.py 兼容）：
 模拟对错规则（确定性，无随机）：
     1. 定位样本：优先请求体 `user` 字段 = 统一测试集 id；否则按 messages 文本 sha256 精确匹配。
     2. 部署（如 mock-gpt-6-luna / mock-gpt-6.1-sol / mock-gpt-6.1-aster）的分数 =
-       该样本 ref_matrix.scores[部署 ref_col]；score >= 0.5 判对。
-    3. 无 ref_matrix 的样本（RouterArena 50 条）：按 md5(sample_id+tag) 的 70% 门限占位，
+       该样本 ref_matrix.scores[部署列号]（列号取 ref_matrix.deployment_cols[部署 id]，
+       旧 v1 样本无该字段时退回 ref_col 0/3/9）；score >= 0.5 判对。
+    3. 无 ref_matrix 的样本：按 md5(sample_id+tag) 的 70% 门限占位，
        仅用于跑通链路，报告标注 placeholder，不计入模拟质量对比。
     4. 回答内容：
        - 判对且有 ground truth：返回纯正确答案（mcq 字母 / 数值 / exact / math 表达式）；
@@ -137,7 +138,9 @@ def answer_text(row: dict, correct: bool) -> str:
         return "[mock-wrong]"
     if typ == "math_expr":
         v = str(ans.get("value") or "")
-        return (v if v else "0") if correct else "0"
+        if correct:
+            return (v if v else "0")
+        return "1" if v.strip() in ("0", "0.0", "$0$") else "0"
     return "[mock-correct]" if correct else "[mock-wrong]"
 
 

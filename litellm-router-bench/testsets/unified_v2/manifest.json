@@ -1,0 +1,356 @@
+{
+  "schema_version": "2.0",
+  "name": "routing_eval_v2",
+  "generated_at": "2026-12-26T23:47:33",
+  "seed": 42,
+  "total": 300,
+  "matrix_rows": 300,
+  "matrix_rows_with_cost": 300,
+  "gt_rows": 220,
+  "open_rows": 80,
+  "by_benchmark": {
+    "LLMRouterBench": 175,
+    "RouterBench": 125
+  },
+  "by_source_dataset": {
+    "arenahard": 20,
+    "arenahard_creative_writing": 5,
+    "arenahard_math": 5,
+    "bbh": 40,
+    "emorynlp": 40,
+    "gpqa": 15,
+    "gsm8k": 25,
+    "hellaswag": 40,
+    "math500": 20,
+    "mmlu": 40,
+    "mtbench": 20,
+    "tau2": 30
+  },
+  "by_type": {
+    "affective": 40,
+    "instruction": 40,
+    "knowledge": 55,
+    "language": 45,
+    "logic": 40,
+    "math": 50,
+    "tool": 30
+  },
+  "by_form": {
+    "gt": 220,
+    "open": 80
+  },
+  "by_difficulty": {
+    "easy": 100,
+    "medium": 100,
+    "hard": 100
+  },
+  "by_min_tier_needed": {
+    "luna_ok": 139,
+    "need_aster": 50,
+    "need_sol": 55,
+    "unsolved": 56
+  },
+  "quota_grid": {
+    "affective/gt/easy": 13,
+    "affective/gt/hard": 14,
+    "affective/gt/medium": 13,
+    "instruction/open/easy": 13,
+    "instruction/open/hard": 13,
+    "instruction/open/medium": 14,
+    "knowledge/gt/easy": 19,
+    "knowledge/gt/hard": 18,
+    "knowledge/gt/medium": 18,
+    "language/gt/easy": 13,
+    "language/gt/hard": 13,
+    "language/gt/medium": 14,
+    "language/open/easy": 2,
+    "language/open/hard": 2,
+    "language/open/medium": 1,
+    "logic/gt/easy": 13,
+    "logic/gt/hard": 14,
+    "logic/gt/medium": 13,
+    "math/gt/easy": 15,
+    "math/gt/hard": 15,
+    "math/gt/medium": 15,
+    "math/open/easy": 2,
+    "math/open/hard": 1,
+    "math/open/medium": 2,
+    "tool/open/easy": 10,
+    "tool/open/hard": 10,
+    "tool/open/medium": 10
+  },
+  "difficulty_method": "matrix_pass_tercile（每个源数据集内按模型池平均通过率升序三等分；easy=高通过率段）",
+  "deployment_triads": {
+    "RouterBench:gsm8k": {
+      "deployment_luna": "mock-gpt-6-luna",
+      "luna_model": "gpt-3.5-turbo-1106",
+      "deployment_sol": "mock-gpt-6.1-sol",
+      "sol_model": "claude-v2",
+      "deployment_aster": "mock-gpt-6.1-aster",
+      "aster_model": "gpt-4-1106-preview"
+    },
+    "RouterBench:mmlu": {
+      "deployment_luna": "mock-gpt-6-luna",
+      "luna_model": "gpt-3.5-turbo-1106",
+      "deployment_sol": "mock-gpt-6.1-sol",
+      "sol_model": "claude-v2",
+      "deployment_aster": "mock-gpt-6.1-aster",
+      "aster_model": "gpt-4-1106-preview"
+    },
+    "RouterBench:hellaswag": {
+      "deployment_luna": "mock-gpt-6-luna",
+      "luna_model": "gpt-3.5-turbo-1106",
+      "deployment_sol": "mock-gpt-6.1-sol",
+      "sol_model": "claude-v2",
+      "deployment_aster": "mock-gpt-6.1-aster",
+      "aster_model": "gpt-4-1106-preview"
+    },
+    "RouterBench:mtbench": {
+      "deployment_luna": "mock-gpt-6-luna",
+      "luna_model": "gpt-3.5-turbo-1106",
+      "deployment_sol": "mock-gpt-6.1-sol",
+      "sol_model": "claude-v2",
+      "deployment_aster": "mock-gpt-6.1-aster",
+      "aster_model": "gpt-4-1106-preview"
+    },
+    "LLMRouterBench:math500": {
+      "deployment_luna": "mock-gpt-6-luna",
+      "luna_model": "Llama-3.1-8B-Instruct",
+      "deployment_sol": "mock-gpt-6.1-sol",
+      "sol_model": "Qwen3-8B",
+      "deployment_aster": "mock-gpt-6.1-aster",
+      "aster_model": "DeepSeek-R1-0528-Qwen3-8B"
+    },
+    "LLMRouterBench:bbh": {
+      "deployment_luna": "mock-gpt-6-luna",
+      "luna_model": "Llama-3.1-8B-Instruct",
+      "deployment_sol": "mock-gpt-6.1-sol",
+      "sol_model": "Qwen3-8B",
+      "deployment_aster": "mock-gpt-6.1-aster",
+      "aster_model": "DeepSeek-R1-0528-Qwen3-8B"
+    },
+    "LLMRouterBench:emorynlp": {
+      "deployment_luna": "mock-gpt-6-luna",
+      "luna_model": "Llama-3.1-8B-Instruct",
+      "deployment_sol": "mock-gpt-6.1-sol",
+      "sol_model": "Qwen3-8B",
+      "deployment_aster": "mock-gpt-6.1-aster",
+      "aster_model": "DeepSeek-R1-0528-Qwen3-8B"
+    },
+    "LLMRouterBench:gpqa": {
+      "deployment_luna": "mock-gpt-6-luna",
+      "luna_model": "Llama-3.1-8B-Instruct",
+      "deployment_sol": "mock-gpt-6.1-sol",
+      "sol_model": "Qwen3-8B",
+      "deployment_aster": "mock-gpt-6.1-aster",
+      "aster_model": "gpt-5"
+    },
+    "LLMRouterBench:arenahard": {
+      "deployment_luna": "mock-gpt-6-luna",
+      "luna_model": "Llama-3.1-8B-Instruct",
+      "deployment_sol": "mock-gpt-6.1-sol",
+      "sol_model": "Qwen3-8B",
+      "deployment_aster": "mock-gpt-6.1-aster",
+      "aster_model": "gpt-5"
+    },
+    "LLMRouterBench:arenahard_math": {
+      "deployment_luna": "mock-gpt-6-luna",
+      "luna_model": "Llama-3.1-8B-Instruct",
+      "deployment_sol": "mock-gpt-6.1-sol",
+      "sol_model": "Qwen3-8B",
+      "deployment_aster": "mock-gpt-6.1-aster",
+      "aster_model": "gpt-5"
+    },
+    "LLMRouterBench:arenahard_creative_writing": {
+      "deployment_luna": "mock-gpt-6-luna",
+      "luna_model": "Llama-3.1-8B-Instruct",
+      "deployment_sol": "mock-gpt-6.1-sol",
+      "sol_model": "Qwen3-8B",
+      "deployment_aster": "mock-gpt-6.1-aster",
+      "aster_model": "gpt-5"
+    },
+    "LLMRouterBench:tau2": {
+      "deployment_luna": "mock-gpt-6-luna",
+      "luna_model": "gemini-2.5-flash",
+      "deployment_sol": "mock-gpt-6.1-sol",
+      "sol_model": "deepseek-v3.1-terminus",
+      "deployment_aster": "mock-gpt-6.1-aster",
+      "aster_model": "gpt-5"
+    }
+  },
+  "v1_testset": {
+    "path": "D:\\data\\litellm\\unified_eval\\routing_eval.jsonl",
+    "exists": true,
+    "prompts": 324
+  },
+  "acceptance": {
+    "passed": true,
+    "checks": [
+      {
+        "name": "total==300",
+        "ok": true,
+        "detail": "300"
+      },
+      {
+        "name": "quota grid (type,form,difficulty) exact",
+        "ok": true,
+        "detail": "{'missing': {}, 'extra': {}}"
+      },
+      {
+        "name": "difficulty 100/100/100",
+        "ok": true,
+        "detail": "{'easy': 100, 'medium': 100, 'hard': 100}"
+      },
+      {
+        "name": "gt=220 open=80",
+        "ok": true,
+        "detail": "{'gt': 220, 'open': 80}"
+      },
+      {
+        "name": "RouterBench=125 LLMRouterBench=175",
+        "ok": true,
+        "detail": "{'RouterBench': 125, 'LLMRouterBench': 175}"
+      },
+      {
+        "name": "per-source counts",
+        "ok": true,
+        "detail": "{'gsm8k': 25, 'mmlu': 40, 'hellaswag': 40, 'mtbench': 20, 'math500': 20, 'bbh': 40, 'gpqa': 15, 'emorynlp': 40, 'arenahard': 20, 'arenahard_math': 5, 'arenahard_creative_writing': 5, 'tau2': 30}"
+      },
+      {
+        "name": "answer/grader consistency",
+        "ok": true,
+        "detail": "[]"
+      },
+      {
+        "name": "ref_matrix shape/cost/deployment_cols/min_tier",
+        "ok": true,
+        "detail": "[]"
+      },
+      {
+        "name": "prompt unique (global)",
+        "ok": true,
+        "detail": "300/300"
+      },
+      {
+        "name": "no overlap with v1",
+        "ok": true,
+        "detail": "{'v1': 'D:\\\\data\\\\litellm\\\\unified_eval\\\\routing_eval.jsonl', 'overlap': []}"
+      },
+      {
+        "name": "taxonomy/prompt fields complete",
+        "ok": true,
+        "detail": "[]"
+      },
+      {
+        "name": "all rows have matrix",
+        "ok": true,
+        "detail": "300"
+      }
+    ]
+  },
+  "file": "routing_eval.jsonl",
+  "bytes": 829491,
+  "sha256": "bbbdc2361e69c97c6955e4017173e35ab8cf08c1a221b98b702cdaf4ee480d69",
+  "build_stats": {
+    "eligible_LLMRouterBench:arenahard_creative_writing_easy": 83,
+    "eligible_LLMRouterBench:arenahard_creative_writing_hard": 83,
+    "eligible_LLMRouterBench:arenahard_creative_writing_medium": 78,
+    "eligible_LLMRouterBench:arenahard_easy": 246,
+    "eligible_LLMRouterBench:arenahard_hard": 243,
+    "eligible_LLMRouterBench:arenahard_math_easy": 82,
+    "eligible_LLMRouterBench:arenahard_math_hard": 79,
+    "eligible_LLMRouterBench:arenahard_math_medium": 82,
+    "eligible_LLMRouterBench:arenahard_medium": 247,
+    "eligible_LLMRouterBench:bbh_easy": 356,
+    "eligible_LLMRouterBench:bbh_hard": 356,
+    "eligible_LLMRouterBench:bbh_medium": 354,
+    "eligible_LLMRouterBench:emorynlp_easy": 226,
+    "eligible_LLMRouterBench:emorynlp_hard": 228,
+    "eligible_LLMRouterBench:emorynlp_medium": 227,
+    "eligible_LLMRouterBench:gpqa_easy": 59,
+    "eligible_LLMRouterBench:gpqa_hard": 63,
+    "eligible_LLMRouterBench:gpqa_medium": 62,
+    "eligible_LLMRouterBench:math500_easy": 164,
+    "eligible_LLMRouterBench:math500_hard": 160,
+    "eligible_LLMRouterBench:math500_medium": 162,
+    "eligible_LLMRouterBench:tau2_easy": 87,
+    "eligible_LLMRouterBench:tau2_hard": 87,
+    "eligible_LLMRouterBench:tau2_medium": 90,
+    "eligible_RouterBench:gsm8k_easy": 2481,
+    "eligible_RouterBench:gsm8k_hard": 2477,
+    "eligible_RouterBench:gsm8k_medium": 2481,
+    "eligible_RouterBench:hellaswag_easy": 3344,
+    "eligible_RouterBench:hellaswag_hard": 3343,
+    "eligible_RouterBench:hellaswag_medium": 3344,
+    "eligible_RouterBench:mmlu_easy": 4676,
+    "eligible_RouterBench:mmlu_hard": 4677,
+    "eligible_RouterBench:mmlu_medium": 4673,
+    "eligible_RouterBench:mtbench_easy": 24,
+    "eligible_RouterBench:mtbench_hard": 21,
+    "eligible_RouterBench:mtbench_medium": 24,
+    "llm_dup_dropped_emorynlp": 1,
+    "pool_rows_arenahard": 750,
+    "pool_rows_arenahard_creative_writing": 250,
+    "pool_rows_arenahard_math": 247,
+    "pool_rows_bbh": 1080,
+    "pool_rows_emorynlp": 696,
+    "pool_rows_gpqa": 198,
+    "pool_rows_gsm8k": 7450,
+    "pool_rows_hellaswag": 10042,
+    "pool_rows_math500": 500,
+    "pool_rows_mmlu": 14037,
+    "pool_rows_mtbench": 80,
+    "pool_rows_tau2": 278,
+    "rb_dup_dropped": 5,
+    "v1_overlap_excluded_arenahard": 14,
+    "v1_overlap_excluded_arenahard_creative_writing": 6,
+    "v1_overlap_excluded_arenahard_math": 4,
+    "v1_overlap_excluded_bbh": 14,
+    "v1_overlap_excluded_emorynlp": 15,
+    "v1_overlap_excluded_gpqa": 14,
+    "v1_overlap_excluded_gsm8k": 11,
+    "v1_overlap_excluded_hellaswag": 11,
+    "v1_overlap_excluded_math500": 14,
+    "v1_overlap_excluded_mmlu": 11,
+    "v1_overlap_excluded_mtbench": 11,
+    "v1_overlap_excluded_tau2": 14,
+    "picks": {
+      "picked_LLMRouterBench:arenahard_creative_writing_easy": 2,
+      "picked_LLMRouterBench:arenahard_creative_writing_hard": 2,
+      "picked_LLMRouterBench:arenahard_creative_writing_medium": 1,
+      "picked_LLMRouterBench:arenahard_easy": 6,
+      "picked_LLMRouterBench:arenahard_hard": 7,
+      "picked_LLMRouterBench:arenahard_math_easy": 2,
+      "picked_LLMRouterBench:arenahard_math_hard": 1,
+      "picked_LLMRouterBench:arenahard_math_medium": 2,
+      "picked_LLMRouterBench:arenahard_medium": 7,
+      "picked_LLMRouterBench:bbh_easy": 13,
+      "picked_LLMRouterBench:bbh_hard": 14,
+      "picked_LLMRouterBench:bbh_medium": 13,
+      "picked_LLMRouterBench:emorynlp_easy": 13,
+      "picked_LLMRouterBench:emorynlp_hard": 14,
+      "picked_LLMRouterBench:emorynlp_medium": 13,
+      "picked_LLMRouterBench:gpqa_easy": 5,
+      "picked_LLMRouterBench:gpqa_hard": 5,
+      "picked_LLMRouterBench:gpqa_medium": 5,
+      "picked_LLMRouterBench:math500_easy": 6,
+      "picked_LLMRouterBench:math500_hard": 7,
+      "picked_LLMRouterBench:math500_medium": 7,
+      "picked_LLMRouterBench:tau2_easy": 10,
+      "picked_LLMRouterBench:tau2_hard": 10,
+      "picked_LLMRouterBench:tau2_medium": 10,
+      "picked_RouterBench:gsm8k_easy": 9,
+      "picked_RouterBench:gsm8k_hard": 8,
+      "picked_RouterBench:gsm8k_medium": 8,
+      "picked_RouterBench:hellaswag_easy": 13,
+      "picked_RouterBench:hellaswag_hard": 13,
+      "picked_RouterBench:hellaswag_medium": 14,
+      "picked_RouterBench:mmlu_easy": 14,
+      "picked_RouterBench:mmlu_hard": 13,
+      "picked_RouterBench:mmlu_medium": 13,
+      "picked_RouterBench:mtbench_easy": 7,
+      "picked_RouterBench:mtbench_hard": 6,
+      "picked_RouterBench:mtbench_medium": 7
+    }
+  }
+}

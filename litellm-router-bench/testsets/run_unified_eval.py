@@ -28,8 +28,9 @@
     process 模式默认校验后停止网关进程（`--keep-gateway` 可保留）。mock 上游由本脚本自动拉起（默认端口 4120），
     网关经 <mock-host>:<mock-port> 访问。
   - 所有质量指标均为模拟口径（mode=mock, simulated_quality=true）：
-    有 ref_matrix 的 274 条按落点部署对应列 `scores[ref_col] >= 0.5` 判定；
-    RouterArena 50 条无矩阵，仅用 mock 上游的占位对错，不计入模拟质量对比。
+    有 ref_matrix 的样本按落点部署对应列 `scores[列号] >= 0.5` 判定（列号取 ref_matrix.deployment_cols，
+    旧 v1 样本退回 ref_col 0/3/9）；
+    无矩阵样本（如旧 v1 的 RouterArena 50 条）仅用 mock 上游的占位对错，不计入模拟质量对比。
   - 不调用任何真实 LLM 上游；不读取上游 API Key（只用 master key 调本地网关管理接口）。
 """
 import argparse
@@ -332,7 +333,7 @@ def build_plans(type_route):
     # 0. 单部署基线：每个模型单独成组，各跑全部样本
     single_groups = [f"single-{d['short']}" for d in DEPLOYMENTS]
     ml = [_dep(f"single-{d['short']}", d) for d in DEPLOYMENTS]
-    plans.append(_plan("single", "单部署基线（single-luna / single-sol / single-aster，各 324 条）", "single_all",
+    plans.append(_plan("single", "单部署基线（single-luna / single-sol / single-aster，每部署各全量）", "single_all",
                        single_groups, ml,
                        {"routing_strategy": "simple-shuffle", "num_retries": 0},
                        "每个模型单独成组，验证模拟质量/延迟/成本基线"))
@@ -422,7 +423,7 @@ def _dep_cost(row, dep):
     cs = (row.get("ref_matrix") or {}).get("costs")
     if not cs:
         return None
-    return float(cs[min(int(d["ref_col"]), len(cs) - 1)])
+    return float(cs[ref_slot(row, d)])
 
 
 def _choose_dep(rows_subset, use_cost=False):
@@ -768,10 +769,16 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
     js_path = REPORT_DIR / f"unified_{ts}.json"
 
     L = []
+    placeholder_n = manifest["total"] - manifest["matrix_rows"]
+    sim_n = manifest.get("matrix_rows", 0)
+    uses_dep_cols = any((r.get("ref_matrix") or {}).get("deployment_cols") for r in rows)
+    col_rule = ("按每行 `ref_matrix.deployment_cols` 的列号取对应模型列（每个来源显式选 cheap/mid/flagship 三列）"
+                if uses_dep_cols else "分别读取样本 `ref_matrix` 的索引列 0 / 3 / 9（越界取最后一列）")
     L += ["# 统一路由评测报告（offline + mock）", "",
           f"- 时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}；范围：**offline + mock，无真实 LLM 调用**",
           "- 口径声明：mock 质量均为**模拟口径**（`mode=mock, simulated_quality=true`），按 `ref_matrix` 逐样本判定，不代表任何真实模型能力",
-          f"- 测试集：`{TESTSET}`，{manifest['total']} 条（有矩阵 {manifest['matrix_rows']} / 有 GT {manifest['gt_rows']} / RouterArena 占位 {manifest['total'] - manifest['matrix_rows']}），sha256 `{manifest['sha256'][:16]}…`",
+          f"- 测试集：`{TESTSET}`，{manifest['total']} 条（有矩阵 {manifest['matrix_rows']} / 有 GT {manifest['gt_rows']}"
+          + (f" / 无矩阵占位 {placeholder_n}" if placeholder_n else "") + f"），sha256 `{manifest['sha256'][:16]}…`",
           (f"- 网关：`{GATEWAY}`（本机进程 `{_default_gateway_bin().name}`，无 Docker / `--gateway-backend process`）；mock 上游：本机 `:{MOCK_PORT}`"
            if GATEWAY_BACKEND == "process" else
            f"- 网关：`{GATEWAY}`（容器 `{CONTAINER}`）；mock 上游：本机 `:{MOCK_PORT}`（容器经 {MOCK_HOST} 访问）"),
@@ -782,11 +789,22 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
 
     if offline:
         ov = offline["overall"]
-        L += ["**部署映射（3 个命名 mock 部署；ref_matrix 列从 0 起算）**", "",
-              "| 部署标识 | 模型 | ref_matrix 列 | 定位 | 虚拟价格倍数 | latency 注入 |", "|---|---|---|---|---|---|"]
-        for d in offline.get("deployments", []):
-            L.append(f"| `{d['id']}` | `{d['model']}` | {d['ref_col']} | {d['tier']} | {d['price_mult']}x | {d['delay_ms']}ms |")
-        L += ["", "## 1. 离线矩阵回放（274 条有矩阵样本；部署口径：每个部署取该样本 `ref_matrix` 对应列，越界取最后一列）", "",
+        if uses_dep_cols:
+            L += ["**部署列映射（3 个命名 mock 部署；每个来源按本地模型池显式选 cheap/mid/flagship 三列）**", "",
+                  "| 部署标识 | 模型 | 定位 | 虚拟价格倍数 | latency 注入 |", "|---|---|---|---|---|"]
+            for d in offline.get("deployments", []):
+                L.append(f"| `{d['id']}` | `{d['model']}` | {d['tier']} | {d['price_mult']}x | {d['delay_ms']}ms |")
+            triads = manifest.get("deployment_triads") or {}
+            if triads:
+                L += ["", "| 来源 | luna 列 | sol 列 | aster 列 |", "|---|---|---|---|"]
+                for k, v in triads.items():
+                    L.append(f"| {k} | `{v['luna_model']}` | `{v['sol_model']}` | `{v['aster_model']}` |")
+        else:
+            L += ["**部署映射（3 个命名 mock 部署；ref_matrix 列从 0 起算）**", "",
+                  "| 部署标识 | 模型 | ref_matrix 列 | 定位 | 虚拟价格倍数 | latency 注入 |", "|---|---|---|---|---|---|"]
+            for d in offline.get("deployments", []):
+                L.append(f"| `{d['id']}` | `{d['model']}` | {d['ref_col']} | {d['tier']} | {d['price_mult']}x | {d['delay_ms']}ms |")
+        L += ["", f"## 1. 离线矩阵回放（{ov['n']} 条有矩阵样本；部署口径：{col_rule}）", "",
               "| 策略 | 模拟准确率 | 说明 |", "|---|---|---|",
               f"| Random（逐题均匀期望） | {ov['random']*100:.1f}% | 3 个部署逐题取平均 |",
               f"| Best-Single（固定 `{ov['best_single_id']}`） | {ov['best_single']*100:.1f}% | 全样本最优单部署 |",
@@ -797,7 +815,7 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
         cost_sub = offline.get("cost_subset")
         if cost_sub and "cost" in cost_sub:
             c = cost_sub["cost"]
-            L += [f"**成本（{cost_sub['n']} 条带成本样本：RB 89 + LLM 85；用基准原始 total_cost，RE 无成本不参与）**", "",
+            L += [f"**成本（{cost_sub['n']} 条带成本样本；用基准原始 total_cost）**", "",
                   "| 策略 | 模拟准确率 | 平均成本/请求 | 成本/正确 |", "|---|---|---|---|",
                   f"| Random | {cost_sub['random']*100:.1f}% | ${c['random']:.6f} | ${c['cost_per_correct_random']:.6f} |",
                   f"| Type-Best LOO | {cost_sub['type_best_loo']*100:.1f}% | ${c['type_best_loo']:.6f} | ${c['cost_per_correct_loo']:.6f} |",
@@ -816,7 +834,7 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
 
     if mock_results:
         L += [f"## 2. Mock 网关实跑（{GATEWAY}；质量=模拟口径）", "",
-              "| 配置 | 请求 | 错误率 | 模拟准确率(274) | P50/P95/P99 ms | cost/req | cost/correct | Link 核对 | 落点部署数 |",
+              f"| 配置 | 请求 | 错误率 | 模拟准确率({sim_n}) | P50/P95/P99 ms | cost/req | cost/correct | Link 核对 | 落点部署数 |",
               "|---|---|---|---|---|---|---|---|---|"]
         for r in mock_results:
             sim = f"{r['sim_accuracy']*100:.1f}%" if r["sim_accuracy"] is not None else "—"
@@ -847,20 +865,21 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
             L.append("")
 
     if ladder:
-        L += ["## 3. 并发阶梯（shuffle 配置，同 324 条）", "",
+        L += [f"## 3. 并发阶梯（shuffle 配置，同 {len(rows)} 条）", "",
               "| 并发 | 请求 | 错误 | 耗时 s | RPS | P50 ms | P95 ms | P99 ms |", "|---|---|---|---|---|---|---|---|"]
         for c, v in ladder.items():
             L.append(f"| {c} | {v['n']} | {v['errors']} | {v['elapsed_s']} | {v['rps']} | {v['p50_ms']} | {v['p95_ms']} | {v['p99_ms']} |")
         L.append("")
 
     L += ["## 4. 口径与限制", "",
-          "- 部署映射：评测只使用 3 个命名 mock 部署，分别读取样本 `ref_matrix` 的索引列 0 / 3 / 9（越界取最后一列）；",
+          f"- 部署映射：评测只使用 3 个命名 mock 部署，{col_rule}；",
           "  离线矩阵与 mock 实跑共用同一部署口径；模型名是 mock 别名，不代表真实模型能力。",
           "- 离线：Random 为 3 个部署逐题取平均后的期望；Best-Single 为固定单一部署的最优；Type-Best 为按统一 type 选部署",
-          "  （in-sample 为乐观估计，LOO 为留一估计）；离线成本用基准自带 total_cost（RouterEval 无成本不参与）。",
-          "- mock 模拟质量：274 条有矩阵样本按 `scores[部署对应列] >= 0.5` 判定（确定性）；RouterArena 50 条无矩阵，",
-          "  mock 上游按 md5 门限占位（约 70%），只验证链路，不计入模拟质量对比（sim_n=274）。",
-          "- 指标口径：`模拟准确率(274)` = 正确数 / 274（HTTP 失败记 0）；`Link 核对` = mock 返回内容经 `graders.py` 判分与模拟标记的一致率（验证判分链路）；",
+          "  （in-sample 为乐观估计，LOO 为留一估计）；离线成本用基准自带 total_cost。",
+          f"- mock 模拟质量：{sim_n} 条有矩阵样本按 `scores[部署对应列] >= 0.5` 判定（确定性）"
+          + (f"；{placeholder_n} 条无矩阵样本由 mock 上游按 md5 门限占位，只验证链路，不计入模拟质量对比。" if placeholder_n
+             else "；全部样本均有矩阵，无占位样本。"),
+          f"- 指标口径：`模拟准确率({sim_n})` = 正确数 / {sim_n}（HTTP 失败记 0）；`Link 核对` = mock 返回内容经 `graders.py` 判分与模拟标记的一致率（验证判分链路）；",
           "  `cost/req` 用配置里的虚拟定价（luna=1x、sol=4x、aster=10x；input=1e-6*倍数、output=2e-6*倍数）乘响应 usage 计算，",
           "  仅用于验证成本路由/统计，不是真实价格。",
           "- latency 配置按部署注入延迟（luna=5ms、sol=80ms、aster=250ms），P50/P95 偏高属预期；latency-based-routing 需要若干请求预热。",

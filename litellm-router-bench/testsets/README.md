@@ -10,8 +10,9 @@
 
 | 文件 | 作用 |
 |---|---|
-| `build_unified_testset.py` | 把 4 个基准的既有抽样合并为 `unified/routing_eval.jsonl`（324 条）+ `manifest.json`；需要 pandas/numpy/pyarrow 与原始基准数据 |
-| `deployments.py` | 部署注册表：3 个命名 mock 部署（`mock-gpt-6-luna` / `mock-gpt-6.1-sol` / `mock-gpt-6.1-aster`）及其 ref_matrix 列、价格倍数、延迟注入 |
+| `build_unified_testset.py` | 把 4 个基准的既有抽样合并为 `unified/routing_eval.jsonl`（324 条，v1）+ `manifest.json`；需要 pandas/numpy/pyarrow 与原始基准数据 |
+| `build_unified_v2.py` | 从原始基准重新抽样 `统一测试集 v2`（300 条，全部带 `ref_matrix`；7 类型 × 3 难度 × GT/开放式配额；每个来源显式选 cheap/mid/flagship 三列写入 `ref_matrix.deployment_cols`），内置配额/去重/矩阵/部署列验收 |
+| `deployments.py` | 部署注册表：3 个命名 mock 部署（`mock-gpt-6-luna` / `mock-gpt-6.1-sol` / `mock-gpt-6.1-aster`）及其 v1 回退列、价格倍数、延迟注入；v2 样本按 `deployment_cols` 取列 |
 | `mock_upstream.py` | mock 上游（默认 :4120，标准库）：按 `ref_matrix` 逐样本/逐部署模拟对错，支持 delay/fail/usage 注入 |
 | `graders.py` | 判分器（mcq_letter / numeric / exact / math_expr） |
 | `run_unified_eval.py` | 评测运行器：`--mode offline`（274 条矩阵回放）或 `--mode mock`（复用现有 LiteLLM 网关，自动备份/切换/恢复配置，8 配置 + 并发阶梯 + 报告）；加 `--reuse-gateway` 可复用单独启动的网关 |
@@ -99,11 +100,32 @@ ROUTING_BENCH_DATA=<含 raw/ extracted/ samples/ 的目录> python build_unified
 # 默认写出到 ./unified/；也可用 --data-root --samples --out 或 UNIFIED_OUT 覆盖
 ```
 
+### 统一测试集 v2（300 条 A 层回放核心，全部带矩阵）
+
+```bash
+python build_unified_v2.py --data-root <含 raw/ extracted/ 的目录> \
+  --out <输出目录>/unified_v2 --v1-testset <v1 routing_eval.jsonl>
+# 默认写出到 ./unified_v2/；脚本内置 12 项验收（配额/难度/来源/答案/矩阵/部署列/去重/v1 重叠），输出 PASS/FAIL
+```
+
+- 来源：RouterBench 125（gsm8k 25 / mmlu 40 / hellaswag 40 / mtbench 20）+ LLMRouterBench 175（math500 20 / bbh 40 / gpqa 15 / emorynlp 40 / arenahard 20 / arenahard_math 5 / arenahard_creative_writing 5 / tau2 30）；不含 RouterEval（无 costs）与 RouterArena（无矩阵）。
+- 答案形态：有标准答案 220 / 开放式 80；难度 easy/medium/hard 各 100（每个源数据集内按模型池平均通过率三等分，`taxonomy.difficulty_method = matrix_pass_tercile`）。类型 × 难度 × 答案形态的完整配额网格见 `manifest.json` 的 `quota_grid`。
+- 难度与部署列的口径：每个来源显式选 cheap/mid/flagship 三列（见下表），写入每行 `ref_matrix.deployment_cols`；全量模型池仍保留在 `ref_matrix.models` 用于难度计算。v1 样本无该字段时自动退回 `ref_col` 0/3/9。
+
+| 来源 | luna（cheap） | sol（mid） | aster（flagship） |
+|---|---|---|---|
+| RouterBench（gsm8k / mmlu / hellaswag / mtbench） | `gpt-3.5-turbo-1106` | `claude-v2` | `gpt-4-1106-preview` |
+| LLM 小模型组（math500 / bbh / emorynlp） | `Llama-3.1-8B-Instruct` | `Qwen3-8B` | `DeepSeek-R1-0528-Qwen3-8B` |
+| LLM 混合组（gpqa / arenahard / arenahard_math / arenahard_creative_writing） | `Llama-3.1-8B-Instruct` | `Qwen3-8B` | `gpt-5` |
+| LLM tau2（tool） | `gemini-2.5-flash` | `deepseek-v3.1-terminus` | `gpt-5` |
+
+v2 实跑结果（300 条，`--mode all --gateway-backend process --concurrency 8`，10m58s，0 错误，Link 100%）：single 60.6%（luna 46.3 / sol 59.3 / aster 76.0）、shuffle 60.3%、least_busy 59.3%、latency 46.0%、cost 46.3%、type_route 76.3%（aster 260 / sol 40）、fallback 46.3%（全 luna）、complexity 52.3%（luna 213 / sol 87）；离线 Random 58.3% / Best-Single(aster) 73.1% / Type-Best(in) 73.4% / LOO 73.4% / Oracle 78.6%（二值口径 Oracle 81.3%）。难度档二值准确率（luna/sol/aster）：easy 75/86/97、medium 52/64/86、hard 12/28/45。
+
 ## 部署设计与模型组
 
-评测固定使用 **3 个命名 mock 部署**（定义在 `deployments.py`），每个部署读取样本 `ref_matrix` 的固定列，用于离线回放与 mock 上游模拟对错：
+评测固定使用 **3 个命名 mock 部署**（定义在 `deployments.py`），每个部署读取样本 `ref_matrix` 的对应列（v2 取 `ref_matrix.deployment_cols[部署 id]`；v1 退回下表 `ref_col`），用于离线回放与 mock 上游模拟对错：
 
-| 部署标识（模型名） | 定位 | ref_matrix 列（0 起） | 虚拟价格倍数 | latency 注入延迟 |
+| 部署标识（模型名） | 定位 | ref_matrix 列（v1 回退，0 起） | 虚拟价格倍数 | latency 注入延迟 |
 |---|---|---|---|---|
 | `mock-gpt-6-luna` | fast（低价快速档） | 0 | 1x | 5ms |
 | `mock-gpt-6.1-sol` | capable（中价能力档） | 3 | 4x | 80ms |
