@@ -5,6 +5,8 @@
   python run_unified_eval.py --mode mock
   python run_unified_eval.py --mode mock --configs single,shuffle --limit 30 --concurrency 4
   python run_unified_eval.py --mode all
+  python run_unified_eval.py --mode mock --gateway-backend process --configs single --reuse-gateway
+    （先用 `python gateway_ctl.py start --config-id single` 单独起网关，可反复跑，不备份/不切配置/不重启/不停网关）
 
 路径/地址解析（CLI > 环境变量 > 目录相对位置，详见 paths.py）：
   --testset    统一测试集，默认 <脚本目录>/unified/routing_eval.jsonl（或 $UNIFIED_TESTSET）
@@ -39,6 +41,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -134,6 +137,36 @@ def percentile(vals, p):
     return s[lo] + (s[hi] - s[lo]) * (k - lo)
 
 
+def _shield_signals():
+    """恢复阶段忽略二次 Ctrl+C / Ctrl+Break，保证配置能恢复、网关能收尾。"""
+    for name in ("SIGINT", "SIGBREAK"):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, signal.SIG_IGN)
+            except Exception:
+                pass
+
+
+def _ignore_interrupt_during_mock():
+    """mock 评测期间忽略控制台中断信号。
+
+    部分 Windows 终端/管控环境会在启动约 1 分钟时向控制台进程组自动投递 Ctrl+C/Ctrl+Break，
+    Python 默认转成 KeyboardInterrupt 会打断等待中的网关启动；改捕获取而代之继续运行。
+    确需中止请关闭窗口或 taskkill 整个进程树。
+    """
+    def _handler(signum, _frame):
+        print(f"[signal] 忽略控制台中断信号 {signum}，评测继续（如确需中止请关闭窗口或结束本进程）", flush=True)
+
+    for name in ("SIGINT", "SIGBREAK"):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _handler)
+            except Exception:
+                pass
+
+
 def wait_gateway(key, expect_groups=None, timeout=180):
     deadline = time.time() + timeout
     last = ""
@@ -156,6 +189,14 @@ def wait_gateway(key, expect_groups=None, timeout=180):
             last = f"health status={st}"
         time.sleep(1.0)
     return False, last
+
+
+def read_gateway_meta():
+    """读取 gateway_ctl.py 写入的独立网关状态（<EVAL_HOME>/.gateway/meta.json）；不存在返回 {}。"""
+    try:
+        return json.loads((EVAL_HOME / ".gateway" / "meta.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
 
 
 def _default_gateway_bin():
@@ -225,12 +266,19 @@ def start_gateway_process():
     GATEWAY_LOG_FH.flush()
     proc_env = dict(os.environ)
     proc_env.update(read_env_file(ENV_PATH))
+    # 保证配置里的 UTF-8 中文注释在 GBK 默认 locale 的 Windows 上也能被 litellm 读取
+    proc_env["PYTHONUTF8"] = "1"
     # 保证同目录的 prisma CLI 等可被网关调用（Windows 下 .venv/Scripts）
     proc_env["PATH"] = str(Path(cmd_bin).parent) + os.pathsep + proc_env.get("PATH", "")
     cmd = [cmd_bin, "--config", str(CONFIG_PATH), "--host", "127.0.0.1", "--port", str(_gateway_port())]
+    kw = {}
+    if os.name == "nt":
+        # 隐藏控制台 + 独立进程组：不弹窗，且控制台 Ctrl+C/Break 不会波及网关
+        kw["creationflags"] = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
     try:
+        # stdin 用 PIPE 并保持打开（litellm supervisor 以 stdin EOF 作为退出信号，不能给 DEVNULL）
         GATEWAY_PROC = subprocess.Popen(cmd, env=proc_env, cwd=str(CONFIG_PATH.parent),
-                                        stdout=GATEWAY_LOG_FH, stderr=subprocess.STDOUT)
+                                        stdin=subprocess.PIPE, stdout=GATEWAY_LOG_FH, stderr=subprocess.STDOUT, **kw)
     except Exception as e:
         return 1, f"failed to start gateway: {e}"
     return 0, f"pid={GATEWAY_PROC.pid}"
@@ -488,10 +536,13 @@ def ensure_mock(proc_holder):
     if st == 200:
         return None
     log = open(OUT_DIR / "mock_upstream.log", "w", encoding="utf-8")
+    kw = {}
+    if os.name == "nt":
+        kw["creationflags"] = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
     p = subprocess.Popen(
         [sys.executable, str(HERE / "mock_upstream.py"), "--port", str(MOCK_PORT),
          "--testset", str(TESTSET), "--hits", str(MOCK_HITS)],
-        stdout=log, stderr=subprocess.STDOUT)
+        stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **kw)
     proc_holder.append(p)
     deadline = time.time() + 20
     while time.time() < deadline:
@@ -810,6 +861,8 @@ def main():
     ap.add_argument("--gateway-bin", default=GATEWAY_BIN,
                     help="process 模式的 litellm 可执行文件（默认 <脚本目录>/.venv/.../litellm.exe 或 PATH）")
     ap.add_argument("--keep-gateway", action="store_true", help="process 模式恢复校验后保留网关进程（默认停止）")
+    ap.add_argument("--reuse-gateway", action="store_true",
+                    help="复用已单独启动的网关（gateway_ctl.py start）：不备份/不切配置/不重启/不停止，仅发请求（一次只能测一个 --configs 配置）")
     ap.add_argument("--container", default=CONTAINER, help="网关容器名（仅 docker 模式，默认 litellm）")
     ap.add_argument("--mock-port", type=int, default=MOCK_PORT, help="mock 上游端口（默认 4120）")
     ap.add_argument("--mock-host", default=MOCK_HOST,
@@ -860,7 +913,8 @@ def main():
         return
 
     # ---------- mock ----------
-    if not CONFIG_PATH or not CONFIG_PATH.exists():
+    reuse = bool(getattr(args, "reuse_gateway", False))
+    if not reuse and (not CONFIG_PATH or not CONFIG_PATH.exists()):
         raise SystemExit(f"gateway config not found: {CONFIG_PATH}; 用 --config 指定（或设 LITELLM_CONFIG_PATH / LITELLM_DATA_DIR）")
     if not ENV_PATH or not ENV_PATH.exists():
         raise SystemExit(f"gateway env file not found: {ENV_PATH}; 用 --env-file 指定（或设 LITELLM_ENV_FILE）")
@@ -868,6 +922,7 @@ def main():
     master_key = env.get("LITELLM_MASTER_KEY", "")
     if not master_key:
         raise SystemExit("LITELLM_MASTER_KEY not found in " + str(ENV_PATH))
+    _ignore_interrupt_during_mock()
 
     # 计算 type-route 映射（Loo-free 的 in-sample type best）
     if offline is None:
@@ -879,33 +934,57 @@ def main():
     if wanted:
         plans = [p for p in plans if p["id"] in wanted]
 
-    # 1) 备份当前配置
-    bdir = BACKUP_ROOT / f"eval-{ts}"
-    bdir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(CONFIG_PATH, bdir / "config.yaml")
-    shutil.copyfile(CONFIG_PATH, bdir / "config.yaml.orig")
-    orig_sha = hashlib.sha256(CONFIG_PATH.read_bytes()).hexdigest()
-    (bdir / "sha256.txt").write_text(f"{orig_sha}  config.yaml\n", encoding="utf-8")
-    backup_note = f"切换前自动备份 `{bdir / 'config.yaml'}` (sha256 {orig_sha[:12]}…)"
-    print(f"[backup] {bdir} sha256={orig_sha[:12]}")
+    if reuse and len(plans) != 1:
+        raise SystemExit("--reuse-gateway 一次只能测一个配置（--configs <id>）；切换配置请先 gateway_ctl.py stop 再 start")
+
+    # 1) 备份当前配置（复用已运行网关时跳过：不改 config.yaml、不重启、不停网关）
+    bdir = None
+    if reuse:
+        backup_note = "复用已独立启动的网关（未修改 config.yaml）"
+        print(f"[reuse] 复用已运行网关 {GATEWAY}（不备份/不切配置/不重启/不停止）", flush=True)
+    else:
+        bdir = BACKUP_ROOT / f"eval-{ts}"
+        bdir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(CONFIG_PATH, bdir / "config.yaml")
+        shutil.copyfile(CONFIG_PATH, bdir / "config.yaml.orig")
+        orig_sha = hashlib.sha256(CONFIG_PATH.read_bytes()).hexdigest()
+        (bdir / "sha256.txt").write_text(f"{orig_sha}  config.yaml\n", encoding="utf-8")
+        backup_note = f"切换前自动备份 `{bdir / 'config.yaml'}` (sha256 {orig_sha[:12]}…)"
+        print(f"[backup] {bdir} sha256={orig_sha[:12]}")
 
     mock_procs = []
     mock_results = []
     ladder = None
-    restore_ok = False
+    restore_ok = bool(reuse)
     try:
         ensure_mock(mock_procs)
         print(f"[mock] upstream ready on :{MOCK_PORT}")
 
         for plan in plans:
-            yaml_text = render_config(plan)
-            (bdir / f"{plan['id']}.yaml").write_text(yaml_text, encoding="utf-8")
-            CONFIG_PATH.write_text(yaml_text, encoding="utf-8")
-            rc, msg = restart_gateway()
             expect_groups = sorted({m["model_name"] for m in plan["model_list"]})
-            ok, why = wait_gateway(master_key, expect_groups, timeout=180)
-            print(f"[cfg {plan['id']}] restart rc={rc} ready={ok} {why}", flush=True)
+            if reuse:
+                meta = read_gateway_meta()
+                cur_id = meta.get("config_id")
+                if cur_id and cur_id != plan["id"]:
+                    raise SystemExit(
+                        f"独立网关当前运行配置是 {cur_id}，与要测的 {plan['id']} 不一致；"
+                        f"先 gateway_ctl.py stop，再 gateway_ctl.py start --config-id {plan['id']}")
+                ok, why = wait_gateway(master_key, expect_groups, timeout=15)
+                rc, msg = 0, "reuse"
+                print(f"[reuse] gateway {GATEWAY} ready={ok} {why} (config={plan['id']})", flush=True)
+            else:
+                yaml_text = render_config(plan)
+                (bdir / f"{plan['id']}.yaml").write_text(yaml_text, encoding="utf-8")
+                CONFIG_PATH.write_text(yaml_text, encoding="utf-8")
+                rc, msg = restart_gateway()
+                print(f"[cfg {plan['id']}] gateway launching ({msg}); waiting ready (~80-90s, 首次迁移较慢，请勿中断) ...", flush=True)
+                ok, why = wait_gateway(master_key, expect_groups, timeout=180)
+                print(f"[cfg {plan['id']}] restart rc={rc} ready={ok} {why}", flush=True)
             if not ok:
+                if reuse:
+                    raise SystemExit(
+                        f"复用网关未就绪或配置不匹配: {why}；先运行 gateway_ctl.py status，"
+                        f"或 gateway_ctl.py stop 后 start --config-id {plan['id']}")
                 mock_results.append({"id": plan["id"], "title": plan["title"], "notes": plan.get("notes", ""),
                                      "strategy": plan["router_settings"].get("routing_strategy"),
                                      "skipped": True, "reason": f"gateway not ready: {why} / {msg}",
@@ -941,27 +1020,34 @@ def main():
                     }
                     print(f"[ladder c={c}] {ladder[str(c)]}", flush=True)
     finally:
-        # 恢复备份配置并重启
-        try:
-            shutil.copyfile(bdir / "config.yaml", CONFIG_PATH)
-            rc, msg = restart_gateway()
-            if GATEWAY_BACKEND == "process":
-                ok, why = wait_gateway(master_key, None, timeout=120)
-            else:
-                ok, why = wait_gateway(master_key, REAL_GROUPS, timeout=180)
-            restore_ok = bool(ok)
-            print(f"[restore] rc={rc} ok={ok} {why}", flush=True)
-            if GATEWAY_BACKEND == "process":
-                if getattr(args, "keep_gateway", False):
-                    print("[restore] gateway process kept running (--keep-gateway)", flush=True)
+        # 恢复阶段屏蔽二次 Ctrl+C / Ctrl+Break，避免 finally 内恢复逻辑本身被再次打断
+        _shield_signals()
+        if reuse:
+            print("[reuse] 网关保持原样运行（未恢复/重启/停止）", flush=True)
+            restore_ok = True
+        else:
+            # 恢复备份配置并重启
+            try:
+                shutil.copyfile(bdir / "config.yaml", CONFIG_PATH)
+                print("[restore] config restored; restarting gateway for health check (~80-90s) ...", flush=True)
+                rc, msg = restart_gateway()
+                if GATEWAY_BACKEND == "process":
+                    ok, why = wait_gateway(master_key, None, timeout=120)
                 else:
+                    ok, why = wait_gateway(master_key, REAL_GROUPS, timeout=180)
+                restore_ok = bool(ok)
+                print(f"[restore] rc={rc} ok={ok} {why}", flush=True)
+                if GATEWAY_BACKEND == "process":
+                    if getattr(args, "keep_gateway", False):
+                        print("[restore] gateway process kept running (--keep-gateway)", flush=True)
+                    else:
+                        stop_gateway_process()
+                        print("[restore] gateway process stopped", flush=True)
+            except Exception as e:
+                print(f"[restore] FAILED: {e}", flush=True)
+                restore_ok = False
+                if GATEWAY_BACKEND == "process":
                     stop_gateway_process()
-                    print("[restore] gateway process stopped", flush=True)
-        except Exception as e:
-            print(f"[restore] FAILED: {e}", flush=True)
-            restore_ok = False
-            if GATEWAY_BACKEND == "process":
-                stop_gateway_process()
         for p in mock_procs:
             try:
                 p.terminate()

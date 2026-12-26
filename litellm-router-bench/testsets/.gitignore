@@ -7,4 +7,5 @@ reports/
 mock_hits.jsonl
 mock_upstream.log
 gateway.log
+.gateway/
 __pycache__/

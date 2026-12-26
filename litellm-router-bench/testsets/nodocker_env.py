@@ -126,6 +126,7 @@ def step_venv():
     prisma_exe = venv_bin("prisma")
     env = dict(os.environ)
     env["PATH"] = str(prisma_exe.parent) + os.pathsep + env.get("PATH", "")
+    env["PYTHONUTF8"] = "1"  # Windows 默认 GBK 时 prisma 生成器写 schema.prisma 会报 UnicodeEncodeError
     run([prisma_exe, "generate", "--schema", schema], env=env, check=False)
 
 
@@ -165,23 +166,44 @@ def step_pg_init():
          "--auth=trust", "--locale=C", "-L", str(PG_DIR / "share")])
 
 
+def _pg_ready() -> bool:
+    """实际连接一次 PG，确认已结束启动/WAL 恢复并可接受连接。"""
+    py = venv_python()
+    if not py.exists():
+        return port_open(PG_PORT)
+    code = (
+        "import psycopg\n"
+        f"psycopg.connect('host=127.0.0.1 port={PG_PORT} user=litellm dbname=postgres', connect_timeout=2).close()\n"
+    )
+    return subprocess.run([str(py), "-c", code], capture_output=True, timeout=15).returncode == 0
+
+
 def step_pg_start():
     if port_open(PG_PORT):
         print(f"PostgreSQL already listening on 127.0.0.1:{PG_PORT}")
         return
     step_pg_init()
-    pg_ctl = _pg_exe("pg_ctl")
+    # 用 pg_ctl start（它会处理管理员权限降权；直接跑 postgres.exe 在管理员 cmd 下会被拒绝）。
+    # CREATE_NO_WINDOW：给 pg_ctl 及其子进程一个隐藏控制台，避免 Windows 下另开空白 cmd 窗口；
+    # 日志仍由 pg_ctl -l 写入 .runtime/pg.log。
     kw = {}
     if os.name == "nt":
-        kw["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        kw["creationflags"] = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
     subprocess.Popen(
-        [str(pg_ctl), "-D", str(PG_DATA), "-l", str(PG_LOG), "-o", f"-p {PG_PORT} -h 127.0.0.1", "start"],
+        [str(_pg_exe("pg_ctl")), "-D", str(PG_DATA), "-l", str(PG_LOG),
+         "-o", f"-p {PG_PORT} -h 127.0.0.1", "start"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
     deadline = time.time() + 30
     while time.time() < deadline:
         if port_open(PG_PORT):
-            print(f"PostgreSQL started on 127.0.0.1:{PG_PORT} (data={PG_DATA})")
-            return
+            # 端口刚开时可能仍在 WAL 恢复/拒绝连接，用 psycopg 实际连一次确认可接受连接
+            deadline2 = time.time() + 20
+            while time.time() < deadline2:
+                if _pg_ready():
+                    print(f"PostgreSQL started on 127.0.0.1:{PG_PORT} (后台无窗口, log={PG_LOG})")
+                    return
+                time.sleep(0.5)
+            break
         time.sleep(0.5)
     raise SystemExit(f"PostgreSQL failed to start; see {PG_LOG}")
 
