@@ -1,0 +1,10 @@
+# 无 Docker 运行产物（不入库）
+.venv/
+.runtime/
+litellm.env
+backup/
+reports/
+mock_hits.jsonl
+mock_upstream.log
+gateway.log
+__pycache__/

@@ -1,0 +1,14 @@
+# testsets/config.yaml — 无 Docker（pip）运行时的网关基础配置，仅 mock，不含真实上游 Key。
+# run_unified_eval.py --mode mock 会先备份本文件，再逐配置替换为评测配置，结束后恢复。
+model_list:
+  - model_name: mock-base
+    litellm_params:
+      model: openai/mock-d0
+      api_base: http://127.0.0.1:4120/deploy/d0/v1
+      api_key: mock-key
+      timeout: 30
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 0
+litellm_settings:
+  drop_params: true

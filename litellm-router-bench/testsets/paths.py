@@ -22,9 +22,11 @@
   LITELLM_ENV_FILE      网关 env 文件（含 LITELLM_MASTER_KEY）
   LITELLM_BACKUP_DIR    配置备份目录
   LITELLM_GATEWAY       网关地址，默认 http://127.0.0.1:4000
-  LITELLM_CONTAINER     网关容器名，默认 litellm
+  LITELLM_GATEWAY_BACKEND  docker（默认）| process（本机 litellm 进程，无 Docker）
+  LITELLM_GATEWAY_BIN   process 模式的 litellm 可执行文件，默认 <HERE>/.venv/.../litellm(.exe) 或 PATH
+  LITELLM_CONTAINER     网关容器名（仅 docker 模式），默认 litellm
   LITELLM_MOCK_PORT     mock 上游端口，默认 4120
-  LITELLM_MOCK_HOST     容器访问宿主的地址，默认 host.docker.internal
+  LITELLM_MOCK_HOST     网关访问 mock 上游的地址，默认 host.docker.internal（docker）/ 127.0.0.1（process）
 """
 import os
 from pathlib import Path

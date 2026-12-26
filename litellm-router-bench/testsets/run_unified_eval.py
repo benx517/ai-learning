@@ -13,14 +13,18 @@
   --env-file   网关 env 文件（含 LITELLM_MASTER_KEY），默认与 config 同目录或脚本目录
   --backup-dir 配置自动备份目录，默认 $LITELLM_BACKUP_DIR / config 同目录 backup/
   --gateway    网关地址（默认 http://127.0.0.1:4000，或 $LITELLM_GATEWAY）
-  --container  网关容器名（默认 litellm，或 $LITELLM_CONTAINER）
+  --gateway-backend  docker（默认，重启容器）| process（本机进程，无 Docker 模式，或 $LITELLM_GATEWAY_BACKEND）
+  --gateway-bin     process 模式的 litellm 可执行文件（默认 <脚本目录>/.venv/.../litellm.exe 或 PATH，或 $LITELLM_GATEWAY_BIN）
+  --container  网关容器名（仅 docker 模式，默认 litellm，或 $LITELLM_CONTAINER）
   --mock-port  mock 上游端口（默认 4120，或 $LITELLM_MOCK_PORT）
-  --mock-host  容器访问宿主的地址（默认 host.docker.internal，或 $LITELLM_MOCK_HOST）
+  --mock-host  网关访问 mock 上游的地址（docker 默认 host.docker.internal；process 默认 127.0.0.1；或 $LITELLM_MOCK_HOST）
 
 要点：
-  - mock 模式会先备份 `--config` 指向的 config.yaml，逐配置替换为 mock 配置并 `docker restart <container>`，
-    结束后（含异常）在 finally 中恢复备份并重启校验。mock 上游由本脚本自动拉起（默认端口 4120），
-    网关容器经 <mock-host>:<mock-port> 访问。
+  - mock 模式会先备份 `--config` 指向的 config.yaml，逐配置替换为 mock 配置并重启网关：
+    docker 模式执行 `docker restart <container>`；process 模式用 `--gateway-bin --config ... --port ...` 拉起重启本机进程
+    （env 取自 `--env-file`，日志写 <out-dir>/gateway.log）。结束后（含异常）在 finally 中恢复备份并做健康校验；
+    process 模式默认校验后停止网关进程（`--keep-gateway` 可保留）。mock 上游由本脚本自动拉起（默认端口 4120），
+    网关经 <mock-host>:<mock-port> 访问。
   - 所有质量指标均为模拟口径（mode=mock, simulated_quality=true）：
     有 ref_matrix 的 274 条按 `scores[min(K, len-1)] >= 0.5` 判定（K=落点部署 dK）；
     RouterArena 50 条无矩阵，仅用 mock 上游的占位对错，不计入模拟质量对比。
@@ -66,8 +70,12 @@ BACKUP_ROOT = default_backup_dir(CONFIG_PATH)
 GATEWAY = os.environ.get("LITELLM_GATEWAY", "http://127.0.0.1:4000").rstrip("/")
 CONTAINER = os.environ.get("LITELLM_CONTAINER", "litellm")
 MOCK_PORT = int(os.environ.get("LITELLM_MOCK_PORT", "4120"))
-MOCK_HOST = os.environ.get("LITELLM_MOCK_HOST", "host.docker.internal")
-DEPLOY_BASE = f"http://{MOCK_HOST}:{MOCK_PORT}/deploy"
+MOCK_HOST = os.environ.get("LITELLM_MOCK_HOST", "")
+GATEWAY_BACKEND = os.environ.get("LITELLM_GATEWAY_BACKEND", "docker")
+GATEWAY_BIN = os.environ.get("LITELLM_GATEWAY_BIN", "")
+DEPLOY_BASE = f"http://{MOCK_HOST or 'host.docker.internal'}:{MOCK_PORT}/deploy"
+GATEWAY_PROC = None
+GATEWAY_LOG_FH = None
 N_DEP = 10
 REAL_GROUPS = ["glm-free", "sf-free", "ms-free"]
 EXCLUDE_TYPES = {"mbpp", "code", "humaneval"}
@@ -130,6 +138,8 @@ def wait_gateway(key, expect_groups=None, timeout=180):
     deadline = time.time() + timeout
     last = ""
     while time.time() < deadline:
+        if GATEWAY_BACKEND == "process" and GATEWAY_PROC is not None and GATEWAY_PROC.poll() is not None:
+            return False, f"gateway process exited rc={GATEWAY_PROC.returncode}；见 {OUT_DIR / 'gateway.log'} 末尾"
         st, _, _ = http_json(GATEWAY + "/health/liveliness", timeout=3)
         if st == 200:
             if not expect_groups:
@@ -148,7 +158,88 @@ def wait_gateway(key, expect_groups=None, timeout=180):
     return False, last
 
 
+def _default_gateway_bin():
+    if GATEWAY_BIN:
+        return Path(GATEWAY_BIN)
+    suffix = ".exe" if os.name == "nt" else ""
+    for cand in (HERE / ".venv" / "Scripts" / f"litellm{suffix}", HERE / ".venv" / "bin" / "litellm"):
+        if cand.exists():
+            return cand
+    return Path("litellm")
+
+
+def _gateway_port():
+    from urllib.parse import urlparse
+    u = urlparse(GATEWAY)
+    if u.port:
+        return u.port
+    return 443 if u.scheme == "https" else 80
+
+
+def stop_gateway_process():
+    """停止 process 模式拉起的 litellm 网关进程（含子进程树）。"""
+    global GATEWAY_PROC, GATEWAY_LOG_FH
+    p, GATEWAY_PROC = GATEWAY_PROC, None
+    if p is not None and p.poll() is None:
+        try:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"],
+                               capture_output=True, timeout=20)
+            else:
+                p.terminate()
+        except Exception:
+            try:
+                p.kill()
+            except Exception:
+                pass
+        try:
+            p.wait(timeout=15)
+        except Exception:
+            pass
+    if GATEWAY_LOG_FH is not None:
+        try:
+            GATEWAY_LOG_FH.close()
+        except Exception:
+            pass
+        GATEWAY_LOG_FH = None
+
+
+def start_gateway_process():
+    """以本机进程方式启动 litellm 网关（pip 安装，无需 Docker）。"""
+    global GATEWAY_PROC, GATEWAY_LOG_FH
+    exe = _default_gateway_bin()
+    exe_s = str(exe)
+    if os.sep in exe_s or (os.altsep and os.altsep in exe_s):
+        if not exe.exists():
+            return 1, f"gateway bin not found: {exe}（先运行 nodocker_env.py setup 或用 --gateway-bin 指定）"
+        cmd_bin = exe_s
+    else:
+        found = shutil.which(exe_s)
+        if not found:
+            return 1, f"litellm executable not found: {exe_s}（先运行 nodocker_env.py setup 或用 --gateway-bin 指定）"
+        cmd_bin = found
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    GATEWAY_LOG_FH = open(OUT_DIR / "gateway.log", "a", encoding="utf-8")
+    GATEWAY_LOG_FH.write(
+        f"\n===== {datetime.now().isoformat(timespec='seconds')} start config={CONFIG_PATH} port={_gateway_port()} =====\n")
+    GATEWAY_LOG_FH.flush()
+    proc_env = dict(os.environ)
+    proc_env.update(read_env_file(ENV_PATH))
+    # 保证同目录的 prisma CLI 等可被网关调用（Windows 下 .venv/Scripts）
+    proc_env["PATH"] = str(Path(cmd_bin).parent) + os.pathsep + proc_env.get("PATH", "")
+    cmd = [cmd_bin, "--config", str(CONFIG_PATH), "--host", "127.0.0.1", "--port", str(_gateway_port())]
+    try:
+        GATEWAY_PROC = subprocess.Popen(cmd, env=proc_env, cwd=str(CONFIG_PATH.parent),
+                                        stdout=GATEWAY_LOG_FH, stderr=subprocess.STDOUT)
+    except Exception as e:
+        return 1, f"failed to start gateway: {e}"
+    return 0, f"pid={GATEWAY_PROC.pid}"
+
+
 def restart_gateway():
+    if GATEWAY_BACKEND == "process":
+        stop_gateway_process()
+        return start_gateway_process()
     p = subprocess.run(["docker", "restart", CONTAINER], capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=180)
     return p.returncode, (p.stderr or "").strip()[:300]
@@ -602,7 +693,9 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
           f"- 时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}；范围：**offline + mock，无真实 LLM 调用**",
           "- 口径声明：mock 质量均为**模拟口径**（`mode=mock, simulated_quality=true`），按 `ref_matrix` 逐样本判定，不代表任何真实模型能力",
           f"- 测试集：`{TESTSET}`，{manifest['total']} 条（有矩阵 {manifest['matrix_rows']} / 有 GT {manifest['gt_rows']} / RouterArena 占位 {manifest['total'] - manifest['matrix_rows']}），sha256 `{manifest['sha256'][:16]}…`",
-          f"- 网关：`{GATEWAY}`（容器 `{CONTAINER}`）；mock 上游：本机 `:{MOCK_PORT}`（容器经 {MOCK_HOST} 访问）",
+          (f"- 网关：`{GATEWAY}`（本机进程 `{_default_gateway_bin().name}`，无 Docker / `--gateway-backend process`）；mock 上游：本机 `:{MOCK_PORT}`"
+           if GATEWAY_BACKEND == "process" else
+           f"- 网关：`{GATEWAY}`（容器 `{CONTAINER}`）；mock 上游：本机 `:{MOCK_PORT}`（容器经 {MOCK_HOST} 访问）"),
           f"- 并发：{args.concurrency}；超时：{args.timeout}s；限定样本：{args.limit or '全部'}",
           f"- 配置备份与恢复：{backup_note}；结束恢复校验：{'OK' if restore_ok else 'FAILED（请按 §6.1 手动恢复）'}",
           "",
@@ -703,6 +796,7 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
 def main():
     global TESTSET, OUT_DIR, REPORT_DIR, MOCK_HITS, CONFIG_PATH, ENV_PATH, BACKUP_ROOT
     global GATEWAY, CONTAINER, MOCK_PORT, MOCK_HOST, DEPLOY_BASE
+    global GATEWAY_BACKEND, GATEWAY_BIN
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["offline", "mock", "all"], default="all")
     ap.add_argument("--testset", default=str(TESTSET))
@@ -711,9 +805,15 @@ def main():
     ap.add_argument("--env-file", default=str(ENV_PATH) if ENV_PATH else "", help="网关 env 文件（LITELLM_MASTER_KEY）")
     ap.add_argument("--backup-dir", default=str(BACKUP_ROOT), help="配置自动备份目录")
     ap.add_argument("--gateway", default=GATEWAY, help="网关地址（默认 http://127.0.0.1:4000）")
-    ap.add_argument("--container", default=CONTAINER, help="网关容器名（默认 litellm）")
+    ap.add_argument("--gateway-backend", choices=["docker", "process"], default=GATEWAY_BACKEND,
+                    help="网关管理方式：docker=重启容器（默认）；process=本机拉起 litellm 进程（pip 安装，无 Docker）")
+    ap.add_argument("--gateway-bin", default=GATEWAY_BIN,
+                    help="process 模式的 litellm 可执行文件（默认 <脚本目录>/.venv/.../litellm.exe 或 PATH）")
+    ap.add_argument("--keep-gateway", action="store_true", help="process 模式恢复校验后保留网关进程（默认停止）")
+    ap.add_argument("--container", default=CONTAINER, help="网关容器名（仅 docker 模式，默认 litellm）")
     ap.add_argument("--mock-port", type=int, default=MOCK_PORT, help="mock 上游端口（默认 4120）")
-    ap.add_argument("--mock-host", default=MOCK_HOST, help="容器访问宿主的地址（默认 host.docker.internal）")
+    ap.add_argument("--mock-host", default=MOCK_HOST,
+                    help="网关访问 mock 上游的地址（docker 默认 host.docker.internal；process 默认 127.0.0.1）")
     ap.add_argument("--concurrency", type=int, default=8)
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--limit", type=int, default=0, help="只跑前 N 条（调试）")
@@ -732,9 +832,11 @@ def main():
     ENV_PATH = Path(args.env_file) if args.env_file else default_env_file(CONFIG_PATH)
     BACKUP_ROOT = Path(args.backup_dir)
     GATEWAY = args.gateway.rstrip("/")
+    GATEWAY_BACKEND = args.gateway_backend
+    GATEWAY_BIN = args.gateway_bin
     CONTAINER = args.container
     MOCK_PORT = args.mock_port
-    MOCK_HOST = args.mock_host
+    MOCK_HOST = args.mock_host or ("127.0.0.1" if GATEWAY_BACKEND == "process" else "host.docker.internal")
     DEPLOY_BASE = f"http://{MOCK_HOST}:{MOCK_PORT}/deploy"
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
@@ -843,12 +945,23 @@ def main():
         try:
             shutil.copyfile(bdir / "config.yaml", CONFIG_PATH)
             rc, msg = restart_gateway()
-            ok, why = wait_gateway(master_key, REAL_GROUPS, timeout=180)
+            if GATEWAY_BACKEND == "process":
+                ok, why = wait_gateway(master_key, None, timeout=120)
+            else:
+                ok, why = wait_gateway(master_key, REAL_GROUPS, timeout=180)
             restore_ok = bool(ok)
             print(f"[restore] rc={rc} ok={ok} {why}", flush=True)
+            if GATEWAY_BACKEND == "process":
+                if getattr(args, "keep_gateway", False):
+                    print("[restore] gateway process kept running (--keep-gateway)", flush=True)
+                else:
+                    stop_gateway_process()
+                    print("[restore] gateway process stopped", flush=True)
         except Exception as e:
             print(f"[restore] FAILED: {e}", flush=True)
             restore_ok = False
+            if GATEWAY_BACKEND == "process":
+                stop_gateway_process()
         for p in mock_procs:
             try:
                 p.terminate()
