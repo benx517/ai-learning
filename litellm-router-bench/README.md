@@ -180,30 +180,32 @@ api_base: http://litellm_mock:8000/deploy/small__max_input_tokens=100/v1
 
 ### 统一测试集 + mock 路由评测（2026-12-26）
 
-把 4 个基准合并成单个 `testsets/unified/routing_eval.jsonl`（324 条：去 code，RB89+RE100+LLM85+Arena50；274 条内嵌 `ref_matrix`、140 条有 GT），在当前 `:4000` 网关上用本地 mock 上游做**不调真实 LLM** 的路由评测。完整步骤见 `../docs/统一路由测试集与评测实施指南.md`，样例报告 `reports/sample_unified_20261226-151702.md`。
+把 4 个基准合并成单个 `testsets/unified/routing_eval.jsonl`（324 条：去 code，RB89+RE100+LLM85+Arena50；274 条内嵌 `ref_matrix`、140 条有 GT），在当前 `:4000` 网关上用本地 mock 上游做**不调真实 LLM** 的路由评测。完整步骤见 `../docs/统一路由测试集与评测实施指南.md`，样例报告 `reports/sample_unified_20261226-203322.md`。
+
+评测使用 3 个命名 mock 部署（`testsets/deployments.py`）：`mock-gpt-6-luna`（fast，ref_matrix 列 0）、`mock-gpt-6.1-sol`（capable，列 3）、`mock-gpt-6.1-aster`（flagship，列 9）；`complexity` 按官方三组形态使用 `fast` / `capable` / `auto`（`complexity_router` heuristic）。
 
 ```bash
 cd testsets
 python build_unified_testset.py              # 生成 unified/routing_eval.jsonl + manifest.json
 python run_unified_eval.py --mode offline    # 离线矩阵回放（274 条）
-python run_unified_eval.py --mode mock --concurrency 8   # 8 配置 mock 实跑（自动备份/恢复 :4000 配置，约 12 分钟）
+python run_unified_eval.py --mode mock --concurrency 8   # 8 配置 mock 实跑（自动备份/恢复 :4000 配置，约 8~12 分钟）
 ```
 
-实测（mock 模拟口径，`simulated_quality=true`；324 条/配置，错误率均 0%）：
+实测（mock 模拟口径，`simulated_quality=true`；每配置 324 条，错误率均 0%）：
 
 | 配置 | 模拟准确率(274) | 落点 | 说明 |
 |---|---|---|---|
-| single（single-d0..d9） | 59.6%（52.2%~68.2%） | 各 324 | 单部署基线 |
-| shuffle | 58.8% | 10 部署分散 | 对照基线，≈离线 Random 58.4% |
-| least_busy | 60.2% | 均匀 | 最短队列 |
-| latency | 56.6% | d0 243/324 | 注入 d0=5ms…d9=500ms |
-| cost | 58.0% | d0 324/324 | 虚拟定价 dK 递增 |
-| type_route | 76.3% | 6 个最优槽位 | 按统一 type 路由（+17.5pp） |
-| fallback | 55.5% | 全 d1，0 错误 | 主组固定 429 自动回退 |
-| complexity | 56.2% | d0 190/d1 87/d3 32/d2 15 | heuristic `complexity_router` 4 档 |
+| single（3 组×324） | 64.5% | luna/sol/aster 各 324 | 单部署基线（58.0% / 67.2% / 68.2%） |
+| shuffle | 66.1% | luna 119 / sol 100 / aster 105 | 随机对照基线 |
+| least_busy | 62.0% | luna 111 / sol 109 / aster 104 | 最短队列 |
+| latency | 58.0% | luna 306 / sol 7 / aster 11 | 注入 5/80/250ms |
+| cost | 58.0% | luna 324/324 | 虚拟定价 1x/4x/10x |
+| type_route | 72.3% | aster 163 / sol 161 | 按统一 type 路由（+6.2pp） |
+| fallback | 58.0% | 全 luna，0 错误 | sol-primary 429 自动回退 |
+| complexity | 58.4% | fast(luna) 277 / capable(sol) 47 | fast/capable/auto heuristic |
 
-- 离线（274 条）：Random 58.4% / Best-Single 65.9% / Type-Best(in) 73.5% / LOO 72.1% / Oracle 94.1%。
-- 并发阶梯（shuffle）：并发 1→16 RPS 19.5→21.5，P50 48→742ms（网关单请求开销约 48ms，吞吐上限约 21 rps）。
+- 离线（274 条）：Random 62.7% / Best-Single（`mock-gpt-6.1-aster`）65.9% / Type-Best(in) 69.4% / LOO 63.8% / Oracle 83.9%。
+- 并发阶梯（shuffle）：并发 1→16 RPS 22.5→26.8→23.3，P50 42.5→679.4ms（单请求网关开销约 42ms）。
 - 边界：mock 只验证路由/网关机制；真实模型质量、真实延迟/限流/计费必须 live。T01~T10 机制回归仍由 `run_bench.py` 独立承担（不并入统一报告）。
 
 ## 7. 配置要点

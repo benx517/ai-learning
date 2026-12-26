@@ -11,13 +11,14 @@
 | 文件 | 作用 |
 |---|---|
 | `build_unified_testset.py` | 把 4 个基准的既有抽样合并为 `unified/routing_eval.jsonl`（324 条）+ `manifest.json`；需要 pandas/numpy/pyarrow 与原始基准数据 |
+| `deployments.py` | 部署注册表：3 个命名 mock 部署（`mock-gpt-6-luna` / `mock-gpt-6.1-sol` / `mock-gpt-6.1-aster`）及其 ref_matrix 列、价格倍数、延迟注入 |
 | `mock_upstream.py` | mock 上游（默认 :4120，标准库）：按 `ref_matrix` 逐样本/逐部署模拟对错，支持 delay/fail/usage 注入 |
 | `graders.py` | 判分器（mcq_letter / numeric / exact / math_expr） |
 | `run_unified_eval.py` | 评测运行器：`--mode offline`（274 条矩阵回放）或 `--mode mock`（复用现有 LiteLLM 网关，自动备份/切换/恢复配置，8 配置 + 并发阶梯 + 报告）；加 `--reuse-gateway` 可复用单独启动的网关 |
 | `gateway_ctl.py` | 独立网关管理（process 模式）：`start --config-id <id>` 按评测配置后台启动网关、`status`、`stop`；启动一次可反复用 `--reuse-gateway` 跑同一配置 |
 | `paths.py` | 路径解析（默认相对脚本目录，可用环境变量或 CLI 覆盖） |
 | `nodocker_env.py` | 无 Docker 环境准备：创建 `.venv` 装 `litellm[proxy]`、下载便携 PostgreSQL、初始化/启停 DB（`setup`/`start-pg`/`stop-pg`/`status`） |
-| `config.yaml` | 无 Docker 运行时的网关基础配置（仅 mock；运行器评测时备份/替换/恢复） |
+| `config.yaml` | 无 Docker 运行时的网关基础配置：三个模型组 `fast`（mock-gpt-6-luna）、`capable`（mock-gpt-6.1-sol）、`auto`（complexity_router）；运行器评测时备份/替换/恢复 |
 | `litellm.env.example` | 本地 env 样例（复制为 `litellm.env`；含 `LITELLM_MASTER_KEY`/`DATABASE_URL`） |
 | `unified/routing_eval.jsonl` | 统一测试集（324 行，~0.82MB；274 有矩阵、140 有 GT、50 RouterArena 占位） |
 | `unified/manifest.json` | 计数、sha256、构建统计 |
@@ -98,6 +99,24 @@ ROUTING_BENCH_DATA=<含 raw/ extracted/ samples/ 的目录> python build_unified
 # 默认写出到 ./unified/；也可用 --data-root --samples --out 或 UNIFIED_OUT 覆盖
 ```
 
+## 部署设计与模型组
+
+评测固定使用 **3 个命名 mock 部署**（定义在 `deployments.py`），每个部署读取样本 `ref_matrix` 的固定列，用于离线回放与 mock 上游模拟对错：
+
+| 部署标识（模型名） | 定位 | ref_matrix 列（0 起） | 虚拟价格倍数 | latency 注入延迟 |
+|---|---|---|---|---|
+| `mock-gpt-6-luna` | fast（低价快速档） | 0 | 1x | 5ms |
+| `mock-gpt-6.1-sol` | capable（中价能力档） | 3 | 4x | 80ms |
+| `mock-gpt-6.1-aster` | flagship（高价旗舰档） | 9 | 10x | 250ms |
+
+`complexity` 配置按官方 auto_router 形态使用三个模型组：
+
+- `fast`：挂 1 个部署 `openai/mock-gpt-6-luna`
+- `capable`：挂 1 个部署 `openai/mock-gpt-6.1-sol`
+- `auto`：挂 1 个 `auto_router/complexity_router`，`classifier_type: heuristic`，`SIMPLE/MEDIUM → fast`、`COMPLEX/REASONING → capable`、`complexity_router_default_model: capable`
+
+其他配置的模型组：`single` 为 `single-luna / single-sol / single-aster` 三个单部署组；`shuffle / least_busy / latency / cost` 为 `mock-pool`（挂 3 个部署）；`type_route` 为 7 个 `route-<type>` 组；`fallback` 为 `sol-primary`（固定 429）→ `luna-backup`。报告与日志统一用部署标识（如 `mock-gpt-6-luna`）表示落点。
+
 ## 可覆盖的环境变量
 
 | 变量 | 默认 | 用途 |
@@ -130,11 +149,11 @@ ROUTING_BENCH_DATA=<含 raw/ extracted/ samples/ 的目录> python build_unified
 - 慢不一定是脚本问题：Windows CMD 的**快速编辑模式**下，用鼠标选中控制台文字会阻塞所有向该控制台 `print` 的进程（表现像卡死，点空白处/按 Esc 即恢复）。长时间运行建议关闭快速编辑，或重定向日志 `> run.log 2>&1`。
 - 便携 PG 用 `pg_ctl start` 经 `CREATE_NO_WINDOW` 启动（管理员 cmd 下不能直接运行 `postgres.exe`），**不再弹出空白 cmd 窗口**；日志仍在 `.runtime/pg.log`。需先执行 `python nodocker_env.py start-pg`（或 `setup`），与评测命令分开管理；`pg_ctl` 若以可见窗口启动过，先 `stop-pg` 再 `start-pg` 即切换为隐藏方式。
 - 创建 venv/prisma 的环境若默认 GBK（Windows 中文 cmd），`prisma generate` 写 schema 会报 `UnicodeEncodeError: 'gbk' codec`；`nodocker_env.py setup` 已为 prisma 进程设置 `PYTHONUTF8=1`，手动运行时也建议 `set PYTHONUTF8=1`。
-- 实跑结果（全量 8 配置 + 并发阶梯，324 条，0 错误）：与 Docker 版关键指标一致 —— single 59.6%、type_route 76.3%、fallback 55.5%、complexity 56.2%、并发 1 时 RPS 21.7。
+- 实跑结果（3 个命名部署 + 全量 8 配置 + 并发阶梯，0 错误）：single 64.5%（luna 58.0% / sol 67.2% / aster 68.2%）、shuffle 66.1%、least_busy 62.0%、latency 58.0%、cost 58.0%、type_route 72.3%、fallback 58.0%、complexity 58.4%（fast 277 / capable 47）；离线 Random 62.7% / Type-Best LOO 63.8% / Oracle 83.9%。
 
 ## 说明
 
 - mock 期间网关临时切到 mock 模型组，结束后（含异常）自动恢复配置并重启校验；每次备份在 `<backup-dir>/eval-<ts>/`。
-- 报告默认写到 `<out-dir>/reports/unified_<ts>.{md,json}`；样例报告见 `ai-learning` 仓库 `litellm-router-bench/reports/sample_unified_20261226-151702.md`（Docker）与 `sample_unified_nodocker_20261226-162713.md`（无 Docker）。
+- 报告默认写到 `<out-dir>/reports/unified_<ts>.{md,json}`；样例报告见 `ai-learning` 仓库 `litellm-router-bench/reports/sample_unified_20261226-203322.md`。
 - 质量指标均为模拟口径（`mode=mock, simulated_quality=true`），不代表真实模型能力；T01~T10 机制回归不在本目录，仍在 `run_bench.py`。
 - 统一测试集文件固定 LF 换行，`manifest.json` 的 `bytes`/`sha256` 与文件逐字节一致。

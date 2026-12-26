@@ -1,12 +1,39 @@
-# testsets/config.yaml — 无 Docker（pip）运行时的网关基础配置，仅 mock，不含真实上游 Key。
+# testsets/config.yaml — 无 Docker（pip）运行时的网关基础配置（仅 mock，不含真实上游 Key）。
+# 三个模型组：fast（mock-gpt-6-luna）、capable（mock-gpt-6.1-sol）、auto（complexity_router 虚拟路由）。
 # run_unified_eval.py --mode mock 会先备份本文件，再逐配置替换为评测配置，结束后恢复。
 model_list:
-  - model_name: mock-base
+  - model_name: fast
     litellm_params:
-      model: openai/mock-d0
-      api_base: http://127.0.0.1:4120/deploy/d0/v1
+      model: openai/mock-gpt-6-luna
+      api_base: http://127.0.0.1:4120/deploy/mock-gpt-6-luna/v1
       api_key: mock-key
       timeout: 30
+    model_info:
+      id: mock-gpt-6-luna
+      input_cost_per_token: 1.0e-06
+      output_cost_per_token: 2.0e-06
+  - model_name: capable
+    litellm_params:
+      model: openai/mock-gpt-6.1-sol
+      api_base: http://127.0.0.1:4120/deploy/mock-gpt-6.1-sol/v1
+      api_key: mock-key
+      timeout: 30
+    model_info:
+      id: mock-gpt-6.1-sol
+      input_cost_per_token: 4.0e-06
+      output_cost_per_token: 8.0e-06
+  - model_name: auto
+    litellm_params:
+      model: auto_router/complexity_router
+      complexity_router_config:
+        classifier_type: heuristic
+        tiers:
+          SIMPLE: fast
+          MEDIUM: fast
+          COMPLEX: capable
+          REASONING: capable
+        return_raw_model_name: true
+      complexity_router_default_model: capable
 router_settings:
   routing_strategy: simple-shuffle
   num_retries: 0

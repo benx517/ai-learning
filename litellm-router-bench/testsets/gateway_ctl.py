@@ -145,7 +145,7 @@ def _load_plans(args):
     _configure_runtime(args)
     rows = [json.loads(l) for l in R.TESTSET.read_text(encoding="utf-8").splitlines() if l.strip()]
     offline = R.run_offline(rows)
-    plans = {p["id"]: p for p in R.build_plans(offline["type_route_k"])}
+    plans = {p["id"]: p for p in R.build_plans(offline["type_route"])}
     return plans
 
 

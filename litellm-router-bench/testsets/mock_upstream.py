@@ -17,13 +17,14 @@ URL 约定（与旧 mock_upstream.py 兼容）：
 
 模拟对错规则（确定性，无随机）：
     1. 定位样本：优先请求体 `user` 字段 = 统一测试集 id；否则按 messages 文本 sha256 精确匹配。
-    2. 部署 dK 的分数 = 该样本 ref_matrix.scores[min(K, len-1)]；score >= 0.5 判对。
+    2. 部署（如 mock-gpt-6-luna / mock-gpt-6.1-sol / mock-gpt-6.1-aster）的分数 =
+       该样本 ref_matrix.scores[部署 ref_col]；score >= 0.5 判对。
     3. 无 ref_matrix 的样本（RouterArena 50 条）：按 md5(sample_id+tag) 的 70% 门限占位，
        仅用于跑通链路，报告标注 placeholder，不计入模拟质量对比。
     4. 回答内容：
        - 判对且有 ground truth：返回纯正确答案（mcq 字母 / 数值 / exact / math 表达式）；
        - 判错且有 ground truth：返回错误答案（不同字母 / 数值+1 / True<->False / 0）；
-       - 无 ground truth：返回 "[mock:dK][mock-correct|mock-wrong]" 标记文本。
+       - 无 ground truth：返回 "[mock:<部署标识>][mock-correct|mock-wrong]" 标记文本。
 
 GET /stats  /reset  /health
 记录落点：--hits 指定的 jsonl（每请求一行）。
@@ -45,6 +46,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from paths import EVAL_HOME, default_testset  # noqa: E402
+from deployments import DEPLOYMENTS, resolve_dep, ref_slot  # noqa: E402
 
 DEFAULT_TESTSET = default_testset() or (EVAL_HOME / "unified" / "routing_eval.jsonl")
 DEFAULT_HITS = EVAL_HOME / "mock_hits.jsonl"
@@ -94,20 +96,13 @@ def parse_deploy(path: str):
     return tag, q, u.path
 
 
-def deploy_index(tag: str) -> int:
-    """d0..d9 -> 0..9；无法解析返回 0。"""
-    t = tag.strip().lower()
-    if t.startswith("d") and t[1:].isdigit():
-        return int(t[1:])
-    return 0
-
-
 def pick_correct(row: dict, tag: str):
     """返回 (correct: bool|None, score: float|None, placeholder: bool)。"""
     rm = row.get("ref_matrix") or {}
     scores = rm.get("scores") or []
     if scores:
-        k = min(deploy_index(tag), len(scores) - 1)
+        dep = resolve_dep(tag) or DEPLOYMENTS[0]
+        k = ref_slot(row, dep)
         s = float(scores[k])
         return s >= THRESHOLD, s, False
     # 无矩阵（RouterArena 50 条）：占位规则

@@ -28,7 +28,7 @@
     process 模式默认校验后停止网关进程（`--keep-gateway` 可保留）。mock 上游由本脚本自动拉起（默认端口 4120），
     网关经 <mock-host>:<mock-port> 访问。
   - 所有质量指标均为模拟口径（mode=mock, simulated_quality=true）：
-    有 ref_matrix 的 274 条按 `scores[min(K, len-1)] >= 0.5` 判定（K=落点部署 dK）；
+    有 ref_matrix 的 274 条按落点部署对应列 `scores[ref_col] >= 0.5` 判定；
     RouterArena 50 条无矩阵，仅用 mock 上游的占位对错，不计入模拟质量对比。
   - 不调用任何真实 LLM 上游；不读取上游 API Key（只用 master key 调本地网关管理接口）。
 """
@@ -55,6 +55,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from graders import grade  # noqa: E402
+from deployments import DEPLOYMENTS, DEP_BY_ID, resolve_dep, ref_slot  # noqa: E402
 from paths import (  # noqa: E402
     EVAL_HOME,
     default_backup_dir,
@@ -79,7 +80,6 @@ GATEWAY_BIN = os.environ.get("LITELLM_GATEWAY_BIN", "")
 DEPLOY_BASE = f"http://{MOCK_HOST or 'host.docker.internal'}:{MOCK_PORT}/deploy"
 GATEWAY_PROC = None
 GATEWAY_LOG_FH = None
-N_DEP = 10
 REAL_GROUPS = ["glm-free", "sf-free", "ms-free"]
 EXCLUDE_TYPES = {"mbpp", "code", "humaneval"}
 
@@ -294,97 +294,111 @@ def restart_gateway():
 
 
 # ----------------------------------------------------------------------------- configs
-def _dep(group, k, id_=None, tag=None, params="", price=True, timeout=30):
-    tag = tag or f"d{k}"
-    seg = tag + ("__" + params if params else "")
+def _dep(group, dep, params="", price=True, timeout=30):
+    """生成一条 deployment 条目；dep 为 deployments.py 中的部署标识（或短名/模型名）。"""
+    d = resolve_dep(dep)
+    if d is None:
+        raise ValueError(f"unknown deployment: {dep}")
+    seg = d["id"] + ("__" + params if params else "")
     entry = {
         "model_name": group,
         "litellm_params": {
-            "model": f"openai/mock-{k}",
+            "model": d["model"],
             "api_base": f"{DEPLOY_BASE}/{seg}/v1",
             "api_key": "mock-key",
             "timeout": timeout,
         },
-        "model_info": {"id": id_ or f"d{k}"},
+        "model_info": {"id": d["id"]},
     }
     if price:
-        entry["model_info"]["input_cost_per_token"] = round(1e-6 * (k + 1), 12)
-        entry["model_info"]["output_cost_per_token"] = round(2e-6 * (k + 1), 12)
+        entry["model_info"]["input_cost_per_token"] = round(1e-6 * d["price_mult"], 12)
+        entry["model_info"]["output_cost_per_token"] = round(2e-6 * d["price_mult"], 12)
     return entry
 
 
 def _plan(pid, title, mode, groups, model_list, router_settings, notes="", prices=True):
     prices_map = {}
     if prices:
-        for k in range(N_DEP):
-            prices_map[f"d{k}"] = (1e-6 * (k + 1), 2e-6 * (k + 1))
+        for d in DEPLOYMENTS:
+            prices_map[d["id"]] = (1e-6 * d["price_mult"], 2e-6 * d["price_mult"])
     return {"id": pid, "title": title, "mode": mode, "groups": groups,
             "model_list": model_list, "router_settings": router_settings,
             "notes": notes, "prices": prices_map}
 
 
-def build_plans(type_route_k):
+def build_plans(type_route):
     plans = []
-    # 0. 单部署基线：一个配置内 10 个单部署组
-    ml = [_dep(f"single-d{k}", k) for k in range(N_DEP)]
-    plans.append(_plan("single", "单部署基线（single-d0..d9，各 324 条）", "single_all",
-                       [f"single-d{k}" for k in range(N_DEP)], ml,
+    luna, sol, aster = DEPLOYMENTS
+    # 0. 单部署基线：每个模型单独成组，各跑全部样本
+    single_groups = [f"single-{d['short']}" for d in DEPLOYMENTS]
+    ml = [_dep(f"single-{d['short']}", d) for d in DEPLOYMENTS]
+    plans.append(_plan("single", "单部署基线（single-luna / single-sol / single-aster，各 324 条）", "single_all",
+                       single_groups, ml,
                        {"routing_strategy": "simple-shuffle", "num_retries": 0},
-                       "每部署单独成组，验证模拟质量/延迟/成本基线"))
+                       "每个模型单独成组，验证模拟质量/延迟/成本基线"))
     # 1. simple-shuffle
-    ml = [_dep("mock-pool", k) for k in range(N_DEP)]
-    plans.append(_plan("shuffle", "负载均衡 simple-shuffle（mock-pool 10 部署）", "fixed",
-                       ["mock-pool"], ml,
+    ml = [_dep("mock-pool", d) for d in DEPLOYMENTS]
+    plans.append(_plan("shuffle", "负载均衡 simple-shuffle（mock-pool：mock-gpt-6-luna / mock-gpt-6.1-sol / mock-gpt-6.1-aster）",
+                       "fixed", ["mock-pool"], ml,
                        {"routing_strategy": "simple-shuffle", "num_retries": 0},
                        "均匀随机落点，作为 mock 路由对照基线"))
     # 2. least-busy
-    plans.append(_plan("least_busy", "负载均衡 least-busy（mock-pool 10 部署）", "fixed",
-                       ["mock-pool"], [_dep("mock-pool", k) for k in range(N_DEP)],
+    plans.append(_plan("least_busy", "负载均衡 least-busy（mock-pool：mock-gpt-6-luna / mock-gpt-6.1-sol / mock-gpt-6.1-aster）",
+                       "fixed", ["mock-pool"], [_dep("mock-pool", d) for d in DEPLOYMENTS],
                        {"routing_strategy": "least-busy", "num_retries": 0},
                        "按在途并发/最短队列选部署"))
-    # 3. latency-based：dK 注入递增延迟
-    lat_delays = [5, 15, 30, 60, 100, 150, 220, 300, 400, 500]
-    ml = [_dep("mock-pool", k, params=f"delay_ms={lat_delays[k]}") for k in range(N_DEP)]
-    plans.append(_plan("latency", "延迟感知 latency-based-routing（d0 最快 5ms → d9 最慢 500ms）", "fixed",
+    # 3. latency-based：按部署注入递增延迟
+    ml = [_dep("mock-pool", d, params=f"delay_ms={d['delay_ms']}") for d in DEPLOYMENTS]
+    plans.append(_plan("latency",
+                       "延迟感知 latency-based-routing（luna 5ms → sol 80ms → aster 250ms）", "fixed",
                        ["mock-pool"], ml,
                        {"routing_strategy": "latency-based-routing", "num_retries": 0},
                        "部署延迟经 URL 参数 delay_ms 注入；延迟路由需若干请求预热"))
-    # 4. cost-based：部署定价 dK = 基准价 ×(K+1)
-    ml = [_dep("mock-pool", k) for k in range(N_DEP)]
-    plans.append(_plan("cost", "成本感知 cost-based-routing（d0 最便宜 → d9 最贵）", "fixed",
+    # 4. cost-based：虚拟定价按部署档次递增
+    ml = [_dep("mock-pool", d) for d in DEPLOYMENTS]
+    plans.append(_plan("cost", "成本感知 cost-based-routing（luna 1x → sol 4x → aster 10x）", "fixed",
                        ["mock-pool"], ml,
                        {"routing_strategy": "cost-based-routing", "num_retries": 0},
-                       "虚拟定价：dK input=1e-6*(K+1), output=2e-6*(K+1) 每 token"))
-    # 5. type-route：按统一 type 分组，路由到离线 per-type 最优部署槽位
+                       "虚拟定价：input=1e-6*price_mult, output=2e-6*price_mult；luna=1x, sol=4x, aster=10x"))
+    # 5. type-route：按统一 type 分组，路由到离线 per-type 最优部署
     ml = []
-    types_present = sorted(type_route_k.keys())
+    types_present = sorted(type_route.keys())
     for t in types_present:
-        ml.append(_dep(f"route-{t}", type_route_k[t]))
-    plans.append(_plan("type_route", "按类型路由 type-route（route-<type> → 离线 per-type 最优槽位）", "type",
+        ml.append(_dep(f"route-{t}", type_route[t]))
+    plans.append(_plan("type_route", "按类型路由 type-route（route-<type> → 离线 per-type 最优部署）", "type",
                        [f"route-{t}" for t in types_present], ml,
                        {"routing_strategy": "simple-shuffle", "num_retries": 0},
                        "分类器用真值 type 代替（oracle type）；映射见离线 type_best_choice: "
-                       + json.dumps(type_route_k, ensure_ascii=False)))
+                       + json.dumps(type_route, ensure_ascii=False)))
     # 6. fallback：主部署必 429 → 回退到备用部署
-    ml = [_dep("mock-fb", 0, id_="d0", params="fail=429"),
-          _dep("mock-fb-backup", 1, id_="d1")]
-    plans.append(_plan("fallback", "可靠性 fallback（mock-fb d0 固定 429 → mock-fb-backup d1）", "fixed",
-                       ["mock-fb"], ml,
+    ml = [_dep("sol-primary", sol, params="fail=429"),
+          _dep("luna-backup", luna)]
+    plans.append(_plan("fallback", "可靠性 fallback（sol-primary 固定 429 → luna-backup）", "fixed",
+                       ["sol-primary"], ml,
                        {"routing_strategy": "simple-shuffle", "num_retries": 0,
-                        "fallbacks": [{"mock-fb": ["mock-fb-backup"]}]},
+                        "fallbacks": [{"sol-primary": ["luna-backup"]}]},
                        "主组固定 429，验证跨组 fallback 成功率与归因"))
-    # 7. complexity_router（heuristic，本地规则，无 embedding）
-    ml = [_dep(f"single-d{k}", k) for k in range(4)]
-    ml.append({"model_name": "smart-router",
-               "litellm_params": {
-                   "model": "auto_router/complexity_router",
-                   "complexity_router_config": {
-                       "tiers": {"SIMPLE": "single-d0", "MEDIUM": "single-d1",
-                                 "COMPLEX": "single-d2", "REASONING": "single-d3"}}}})
-    plans.append(_plan("complexity", "auto 分类器 complexity_router（heuristic 4 档 → single-d0..d3）", "fixed",
-                       ["smart-router"], ml,
+    # 7. complexity_router（heuristic，本地规则，无 embedding）：fast / capable / auto 三组
+    ml = [
+        _dep("fast", luna),
+        _dep("capable", sol),
+        {"model_name": "auto",
+         "litellm_params": {
+             "model": "auto_router/complexity_router",
+             "complexity_router_config": {
+                 "classifier_type": "heuristic",
+                 "tiers": {"SIMPLE": "fast", "MEDIUM": "fast",
+                           "COMPLEX": "capable", "REASONING": "capable"},
+                 "return_raw_model_name": True,
+             },
+             "complexity_router_default_model": "capable",
+         }},
+    ]
+    plans.append(_plan("complexity",
+                       "auto 分类器 complexity_router（fast=mock-gpt-6-luna，capable=mock-gpt-6.1-sol）", "fixed",
+                       ["auto"], ml,
                        {"routing_strategy": "simple-shuffle", "num_retries": 0},
-                       "本地规则打分（tokenCount/codePresence/...），档位映射到 d0..d3"))
+                       "heuristic 本地规则；SIMPLE/MEDIUM→fast，COMPLEX/REASONING→capable，分类失败默认 capable"))
     return plans
 
 
@@ -398,31 +412,32 @@ def render_config(plan):
 
 
 # ----------------------------------------------------------------------------- offline
-def _dep_score(row, k):
-    sc = row["ref_matrix"]["scores"]
-    return float(sc[min(k, len(sc) - 1)])
+def _dep_score(row, dep):
+    d = resolve_dep(dep)
+    return float(row["ref_matrix"]["scores"][ref_slot(row, d)])
 
 
-def _dep_cost(row, k):
+def _dep_cost(row, dep):
+    d = resolve_dep(dep)
     cs = (row.get("ref_matrix") or {}).get("costs")
     if not cs:
         return None
-    return float(cs[min(k, len(cs) - 1)])
+    return float(cs[min(int(d["ref_col"]), len(cs) - 1)])
 
 
-def _choose_k(rows_subset, use_cost=False):
+def _choose_dep(rows_subset, use_cost=False):
     best = None
-    for k in range(N_DEP):
-        vals = [_dep_score(r, k) for r in rows_subset]
+    for d in DEPLOYMENTS:
+        vals = [_dep_score(r, d) for r in rows_subset]
         m = sum(vals) / len(vals) if vals else 0.0
         cost = math.inf
         if use_cost:
-            cs = [_dep_cost(r, k) for r in rows_subset]
+            cs = [_dep_cost(r, d) for r in rows_subset]
             if cs and all(c is not None for c in cs):
                 cost = sum(cs) / len(cs)
-        key = (-m, cost, k)
+        key = (-m, cost, d["ref_col"])
         if best is None or key < best[0]:
-            best = (key, k)
+            best = (key, d["id"])
     return best[1]
 
 
@@ -436,20 +451,20 @@ def evaluate_rows(rows, label=""):
         xs = list(xs)
         return sum(xs) / len(xs) if xs else 0.0
 
-    random_acc = mean(mean(r["ref_matrix"]["scores"]) for r in rows)
-    oracle_acc = mean(max(r["ref_matrix"]["scores"]) for r in rows)
+    random_acc = mean(mean(_dep_score(r, d) for d in DEPLOYMENTS) for r in rows)
+    oracle_acc = mean(max(_dep_score(r, d) for d in DEPLOYMENTS) for r in rows)
 
-    # best single (one K for all rows)
-    single_accs = {k: mean(_dep_score(r, k) for r in rows) for k in range(N_DEP)}
-    best_single_k = max(range(N_DEP), key=lambda k: (single_accs[k], -k))
-    best_single = single_accs[best_single_k]
+    # best single（固定某一个部署）
+    single_accs = {d["id"]: mean(_dep_score(r, d) for r in rows) for d in DEPLOYMENTS}
+    best_single_id = max(DEPLOYMENTS, key=lambda d: (single_accs[d["id"]], -d["ref_col"]))["id"]
+    best_single = single_accs[best_single_id]
 
     groups = collections.defaultdict(list)
     for r in rows:
         groups[r["taxonomy"]["type"]].append(r)
     type_choice = {}
     for t, grp in sorted(groups.items()):
-        type_choice[t] = _choose_k(grp, use_cost=has_cost)
+        type_choice[t] = _choose_dep(grp, use_cost=has_cost)
 
     insample = mean(_dep_score(r, type_choice[r["taxonomy"]["type"]]) for r in rows)
 
@@ -459,16 +474,16 @@ def evaluate_rows(rows, label=""):
         grp = groups[r["taxonomy"]["type"]]
         others = [x for x in grp if x is not r]
         if others:
-            k = _choose_k(others, use_cost=has_cost)
+            dep_id = _choose_dep(others, use_cost=has_cost)
         else:
-            k = max(range(N_DEP), key=lambda kk: (_dep_score(r, kk), -kk))
-        loo_vals.append(_dep_score(r, k))
+            dep_id = max(DEPLOYMENTS, key=lambda d: (_dep_score(r, d), -d["ref_col"]))["id"]
+        loo_vals.append(_dep_score(r, dep_id))
     loo = mean(loo_vals)
 
     out = {
         "label": label, "n": n, "types": len(groups),
         "random": round(random_acc, 4),
-        "best_single": round(best_single, 4), "best_single_k": best_single_k,
+        "best_single": round(best_single, 4), "best_single_id": best_single_id,
         "type_best_insample": round(insample, 4),
         "type_best_loo": round(loo, 4),
         "oracle": round(oracle_acc, 4),
@@ -477,19 +492,26 @@ def evaluate_rows(rows, label=""):
     }
     if has_cost:
         # 成本：random / loo / oracle(同分取最便宜)
-        c_random = mean(mean(r["ref_matrix"]["costs"]) for r in rows)
+        c_random = mean(mean(_dep_cost(r, d) for d in DEPLOYMENTS) for r in rows)
 
         def loo_cost(x):
             grp = groups[x["taxonomy"]["type"]]
             others = [y for y in grp if y is not x]
-            k = _choose_k(others, use_cost=True) if others else 0
-            return _dep_cost(x, k)
+            if others:
+                dep_id = _choose_dep(others, use_cost=True)
+            else:
+                dep_id = min(DEPLOYMENTS, key=lambda d: (-_dep_score(x, d), _dep_cost(x, d) or math.inf))["id"]
+            return _dep_cost(x, dep_id)
 
         c_loo = mean(loo_cost(r) for r in rows)
-        c_oracle = mean(
-            min(r["ref_matrix"]["costs"][j] for j, v in enumerate(r["ref_matrix"]["scores"])
-                if abs(v - max(r["ref_matrix"]["scores"])) < 1e-9)
-            for r in rows)
+
+        def oracle_cost(x):
+            smax = max(_dep_score(x, d) for d in DEPLOYMENTS)
+            cands = [_dep_cost(x, d) for d in DEPLOYMENTS if abs(_dep_score(x, d) - smax) < 1e-9]
+            cands = [c for c in cands if c is not None]
+            return min(cands) if cands else 0.0
+
+        c_oracle = mean(oracle_cost(r) for r in rows)
         out["cost"] = {
             "random": round(c_random, 6),
             "type_best_loo": round(c_loo, 6),
@@ -518,15 +540,19 @@ def run_offline(rows):
     for r in matrix:
         groups[r["taxonomy"]["type"]].append(r)
     for t, grp in sorted(groups.items()):
-        best_k = res["overall"]["type_best_choice"].get(t)
+        best_id = res["overall"]["type_best_choice"].get(t)
         per_type[t] = {
             "n": len(grp),
-            "random": round(sum(sum(r["ref_matrix"]["scores"]) / len(r["ref_matrix"]["scores"]) for r in grp) / len(grp), 4),
-            "type_best_choice_k": best_k,
-            "type_best_acc": round(sum(_dep_score(r, best_k) for r in grp) / len(grp), 4) if best_k is not None else None,
+            "random": round(sum(sum(_dep_score(r, d) for d in DEPLOYMENTS) / len(DEPLOYMENTS) for r in grp) / len(grp), 4),
+            "type_best_dep": best_id,
+            "type_best_acc": round(sum(_dep_score(r, best_id) for r in grp) / len(grp), 4) if best_id is not None else None,
         }
     res["per_type"] = per_type
-    res["type_route_k"] = {t: v["type_best_choice_k"] for t, v in per_type.items()}
+    res["type_route"] = {t: v["type_best_dep"] for t, v in per_type.items()}
+    res["deployments"] = [
+        {k: d[k] for k in ("id", "short", "model", "ref_col", "tier", "price_mult", "delay_ms", "note")}
+        for d in DEPLOYMENTS
+    ]
     return res
 
 
@@ -554,26 +580,28 @@ def ensure_mock(proc_holder):
 
 
 def parse_dep(res):
+    """从响应头 / api_base / mock 内容解析落点部署 id。"""
     for f in ("served", "api_base"):
-        s = str(res.get(f) or "")
-        m = re.search(r"(?:^|[^a-z])d(\d+)(?:$|[^0-9])", s) or re.search(r"/deploy/d(\d+)", s)
-        if m:
-            return int(m.group(1))
+        d = resolve_dep(str(res.get(f) or ""))
+        if d is not None:
+            return d["id"]
     s = str(res.get("content") or "")
-    m = re.search(r"\[mock:([^\]]*)\]", s) or re.search(r"\[mock:(d\d+)", s)
+    m = re.search(r"\[mock:([^\]]+)\]", s)
     if m:
-        mm = re.search(r"d(\d+)", m.group(0))
-        if mm:
-            return int(mm.group(1))
-    return None
+        d = resolve_dep(m.group(1))
+        if d is not None:
+            return d["id"]
+    d = resolve_dep(s)
+    return d["id"] if d is not None else None
 
 
-def sim_correct_for(row, k):
+def sim_correct_for(row, dep):
     rm = row.get("ref_matrix") or {}
     sc = rm.get("scores") or []
-    if not sc or k is None:
+    d = resolve_dep(dep)
+    if not sc or d is None:
         return None
-    return 1 if float(sc[min(k, len(sc) - 1)]) >= 0.5 else 0
+    return 1 if float(sc[ref_slot(row, d)]) >= 0.5 else 0
 
 
 def _one_request(pair, key, timeout):
@@ -665,8 +693,8 @@ def summarize(plan, results, elapsed, rows):
             if g["graded"] and exp is not None:
                 link_n += 1
                 link_ok += int(int(g["correct"]) == int(exp))
-            if k is not None and f"d{k}" in prices:
-                ic, oc = prices[f"d{k}"]
+            if k is not None and k in prices:
+                ic, oc = prices[k]
                 c = x["pt"] * ic + x["ct"] * oc
                 cost_rows.append(c)
 
@@ -754,13 +782,17 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
 
     if offline:
         ov = offline["overall"]
-        L += ["## 1. 离线矩阵回放（274 条有矩阵样本；部署槽位口径：部署 dK 取该样本 models 第 K 个，越界取最后一个）", "",
+        L += ["**部署映射（3 个命名 mock 部署；ref_matrix 列从 0 起算）**", "",
+              "| 部署标识 | 模型 | ref_matrix 列 | 定位 | 虚拟价格倍数 | latency 注入 |", "|---|---|---|---|---|---|"]
+        for d in offline.get("deployments", []):
+            L.append(f"| `{d['id']}` | `{d['model']}` | {d['ref_col']} | {d['tier']} | {d['price_mult']}x | {d['delay_ms']}ms |")
+        L += ["", "## 1. 离线矩阵回放（274 条有矩阵样本；部署口径：每个部署取该样本 `ref_matrix` 对应列，越界取最后一列）", "",
               "| 策略 | 模拟准确率 | 说明 |", "|---|---|---|",
-              f"| Random（逐题均匀期望） | {ov['random']*100:.1f}% | mean(mean(scores)) |",
-              f"| Best-Single（固定 d{ov['best_single_k']}） | {ov['best_single']*100:.1f}% | 全样本最优单槽位 |",
-              f"| Type-Best (in-sample) | {ov['type_best_insample']*100:.1f}% | 每统一 type 选最优 dK（乐观上界） |",
-              f"| Type-Best LOO | {ov['type_best_loo']*100:.1f}% | 每条用同 type 其余样本选 dK |",
-              f"| Oracle | {ov['oracle']*100:.1f}% | 逐题最高分 |",
+              f"| Random（逐题均匀期望） | {ov['random']*100:.1f}% | 3 个部署逐题取平均 |",
+              f"| Best-Single（固定 `{ov['best_single_id']}`） | {ov['best_single']*100:.1f}% | 全样本最优单部署 |",
+              f"| Type-Best (in-sample) | {ov['type_best_insample']*100:.1f}% | 每统一 type 选最优部署（乐观上界） |",
+              f"| Type-Best LOO | {ov['type_best_loo']*100:.1f}% | 每条用同 type 其余样本选部署 |",
+              f"| Oracle | {ov['oracle']*100:.1f}% | 逐题在 3 个部署中选最高分 |",
               ""]
         cost_sub = offline.get("cost_subset")
         if cost_sub and "cost" in cost_sub:
@@ -771,14 +803,14 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
                   f"| Type-Best LOO | {cost_sub['type_best_loo']*100:.1f}% | ${c['type_best_loo']:.6f} | ${c['cost_per_correct_loo']:.6f} |",
                   f"| Oracle（同分取最便宜） | {cost_sub['oracle']*100:.1f}% | ${c['oracle_min']:.6f} | ${c['cost_per_correct_oracle']:.6f} |",
                   ""]
-        L += ["**统一 type 的离线最优槽位（用于 type-route 配置）**", "",
-              "| 统一 type | 样本 | Random | Type-Best 槽位 | Type-Best 准确率 |", "|---|---|---|---|---|"]
+        L += ["**统一 type 的离线最优部署（用于 type-route 配置）**", "",
+              "| 统一 type | 样本 | Random | Type-Best 部署 | Type-Best 准确率 |", "|---|---|---|---|---|"]
         for t, v in offline["per_type"].items():
-            L.append(f"| {t} | {v['n']} | {v['random']*100:.1f}% | d{v['type_best_choice_k']} | {v['type_best_acc']*100:.1f}% |")
-        L += ["", "**分基准（统一集内，槽位口径）**", "",
+            L.append(f"| {t} | {v['n']} | {v['random']*100:.1f}% | `{v['type_best_dep']}` | {v['type_best_acc']*100:.1f}% |")
+        L += ["", "**分基准（统一集内，3 部署口径）**", "",
               "| 基准 | 样本 | Random | Best-Single | Type-Best(in) | Type-Best LOO | Oracle |", "|---|---|---|---|---|---|---|"]
         for b, m in offline["per_benchmark"].items():
-            L.append(f"| {b} | {m['n']} | {m['random']*100:.1f}% | {m['best_single']*100:.1f}% (d{m['best_single_k']}) | "
+            L.append(f"| {b} | {m['n']} | {m['random']*100:.1f}% | {m['best_single']*100:.1f}% (`{m['best_single_id']}`) | "
                      f"{m['type_best_insample']*100:.1f}% | {m['type_best_loo']*100:.1f}% | {m['oracle']*100:.1f}% |")
         L.append("")
 
@@ -822,13 +854,16 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
         L.append("")
 
     L += ["## 4. 口径与限制", "",
-          "- 离线矩阵：deployment 槽位 dK = 样本 `ref_matrix` 第 K 个模型（越界取最后一个），与 mock 部署 dK 完全同一口径；",
-          "  Type-Best 为 in-sample 乐观估计，LOO 为留一估计；离线成本用基准自带 total_cost（RE 无成本）。",
-          "- mock 模拟质量：274 条有矩阵样本按 `scores[min(K, len-1)] >= 0.5` 判定（确定性）；RouterArena 50 条无矩阵，",
+          "- 部署映射：评测只使用 3 个命名 mock 部署，分别读取样本 `ref_matrix` 的索引列 0 / 3 / 9（越界取最后一列）；",
+          "  离线矩阵与 mock 实跑共用同一部署口径；模型名是 mock 别名，不代表真实模型能力。",
+          "- 离线：Random 为 3 个部署逐题取平均后的期望；Best-Single 为固定单一部署的最优；Type-Best 为按统一 type 选部署",
+          "  （in-sample 为乐观估计，LOO 为留一估计）；离线成本用基准自带 total_cost（RouterEval 无成本不参与）。",
+          "- mock 模拟质量：274 条有矩阵样本按 `scores[部署对应列] >= 0.5` 判定（确定性）；RouterArena 50 条无矩阵，",
           "  mock 上游按 md5 门限占位（约 70%），只验证链路，不计入模拟质量对比（sim_n=274）。",
           "- 指标口径：`模拟准确率(274)` = 正确数 / 274（HTTP 失败记 0）；`Link 核对` = mock 返回内容经 `graders.py` 判分与模拟标记的一致率（验证判分链路）；",
-          "  `cost/req` 用配置里的虚拟定价（dK input=1e-6*(K+1)、output=2e-6*(K+1)）乘响应 usage 计算，仅用于验证成本路由/统计，不是真实价格。",
-          "- latency 配置注入了延迟（d0=5ms … d9=500ms），P50/P95 偏高属预期；latency-based-routing 需要若干请求预热。",
+          "  `cost/req` 用配置里的虚拟定价（luna=1x、sol=4x、aster=10x；input=1e-6*倍数、output=2e-6*倍数）乘响应 usage 计算，",
+          "  仅用于验证成本路由/统计，不是真实价格。",
+          "- latency 配置按部署注入延迟（luna=5ms、sol=80ms、aster=250ms），P50/P95 偏高属预期；latency-based-routing 需要若干请求预热。",
           "- 本报告不包含 T01~T10 的机制回归结果（那套仍在 `run_bench.py` 独立运行）。",
           "- 报告由 `testsets/run_unified_eval.py` 生成；配置模板、mock 上游与 grader 同目录。", ""]
 
@@ -924,12 +959,12 @@ def main():
         raise SystemExit("LITELLM_MASTER_KEY not found in " + str(ENV_PATH))
     _ignore_interrupt_during_mock()
 
-    # 计算 type-route 映射（Loo-free 的 in-sample type best）
+    # 计算 type-route 映射（in-sample type best，值为部署标识）
     if offline is None:
         offline = run_offline(rows)
-    type_route_k = offline["type_route_k"]
+    type_route = offline["type_route"]
 
-    plans = build_plans(type_route_k)
+    plans = build_plans(type_route)
     wanted = None if args.configs.strip() == "all" else {x.strip() for x in args.configs.split(",") if x.strip()}
     if wanted:
         plans = [p for p in plans if p["id"] in wanted]
