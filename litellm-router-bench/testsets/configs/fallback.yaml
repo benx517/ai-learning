@@ -1,0 +1,29 @@
+model_list:
+- model_name: sol-primary
+  litellm_params:
+    model: openai/mock-gpt-6.1-sol
+    api_base: http://127.0.0.1:4120/deploy/mock-gpt-6.1-sol__fail=429/v1
+    api_key: mock-key
+    timeout: 30
+  model_info:
+    id: mock-gpt-6.1-sol
+    input_cost_per_token: 4.0e-06
+    output_cost_per_token: 8.0e-06
+- model_name: luna-backup
+  litellm_params:
+    model: openai/mock-gpt-6-luna
+    api_base: http://127.0.0.1:4120/deploy/mock-gpt-6-luna/v1
+    api_key: mock-key
+    timeout: 30
+  model_info:
+    id: mock-gpt-6-luna
+    input_cost_per_token: 1.0e-06
+    output_cost_per_token: 2.0e-06
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 0
+  fallbacks:
+  - sol-primary:
+    - luna-backup
+litellm_settings:
+  drop_params: true

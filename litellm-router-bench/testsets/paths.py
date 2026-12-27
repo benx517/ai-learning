@@ -9,7 +9,7 @@
   mock_hits.jsonl              mock 落点记录
   data/                        可选：原始基准（raw/、extracted/、samples/），build 脚本用
   config.yaml / litellm.env    可选：网关配置（mock 模式用；也可用 --config/--env 或环境变量指向别处）
-  backup/                      可选：配置自动备份目录
+  configs/                     按评测配置 id 渲染的网关 yaml（每个配置一个文件）
 
 环境变量（均可不设）：
   LITELLM_EVAL_HOME     运行输出根，默认脚本目录
@@ -17,10 +17,10 @@
   ROUTING_BENCH_SAMPLES 12-25 抽样 jsonl 目录，默认 <ROUTING_BENCH_DATA>/samples
   UNIFIED_OUT           build_unified_testset.py 输出目录，默认 <HERE>/unified
   UNIFIED_TESTSET       统一测试集文件路径
-  LITELLM_DATA_DIR      网关数据目录（读 config.yaml / litellm.env / backup/）
+  LITELLM_DATA_DIR      网关数据目录（读 config.yaml / litellm.env）
   LITELLM_CONFIG_PATH   网关 config.yaml
   LITELLM_ENV_FILE      网关 env 文件（含 LITELLM_MASTER_KEY）
-  LITELLM_BACKUP_DIR    配置备份目录
+  LITELLM_CONFIG_DIR    按配置渲染的 yaml 目录，默认 <EVAL_HOME>/configs
   LITELLM_GATEWAY       网关地址，默认 http://127.0.0.1:4000
   LITELLM_GATEWAY_BIN   litellm 可执行文件，默认 <HERE>/.venv/.../litellm(.exe) 或 PATH
   LITELLM_MOCK_PORT     mock 上游端口，默认 4120
@@ -47,6 +47,9 @@ def pick(cands):
 
 
 EVAL_HOME = env_path("LITELLM_EVAL_HOME") or HERE
+CONFIGS_DIR = env_path("LITELLM_CONFIG_DIR") or (EVAL_HOME / "configs")
+CONFIGS_DIR = env_path("LITELLM_CONFIG_DIR") or (EVAL_HOME / "configs")
+CONFIGS_DIR = env_path("LITELLM_CONFIG_DIR") or (EVAL_HOME / "configs")
 DATA_DIR = env_path("LITELLM_DATA_DIR")
 BENCH_DATA = env_path("ROUTING_BENCH_DATA") or (HERE / "data")
 
@@ -87,13 +90,3 @@ def default_env_file(config_path=None):
         HERE / "litellm.env",
     ])
 
-
-def default_backup_dir(config_path=None):
-    env = env_path("LITELLM_BACKUP_DIR")
-    if env:
-        return env
-    if DATA_DIR:
-        return DATA_DIR / "backup"
-    if config_path:
-        return Path(config_path).parent / "backup"
-    return HERE / "backup"

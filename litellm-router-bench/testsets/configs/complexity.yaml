@@ -1,0 +1,48 @@
+model_list:
+- model_name: fast
+  litellm_params:
+    model: openai/mock-gpt-6-luna
+    api_base: http://127.0.0.1:4120/deploy/mock-gpt-6-luna/v1
+    api_key: mock-key
+    timeout: 30
+  model_info:
+    id: mock-gpt-6-luna
+    input_cost_per_token: 1.0e-06
+    output_cost_per_token: 2.0e-06
+- model_name: capable
+  litellm_params:
+    model: openai/mock-gpt-6.1-sol
+    api_base: http://127.0.0.1:4120/deploy/mock-gpt-6.1-sol/v1
+    api_key: mock-key
+    timeout: 30
+  model_info:
+    id: mock-gpt-6.1-sol
+    input_cost_per_token: 4.0e-06
+    output_cost_per_token: 8.0e-06
+- model_name: flagship
+  litellm_params:
+    model: openai/mock-gpt-6.1-aster
+    api_base: http://127.0.0.1:4120/deploy/mock-gpt-6.1-aster/v1
+    api_key: mock-key
+    timeout: 30
+  model_info:
+    id: mock-gpt-6.1-aster
+    input_cost_per_token: 1.0e-05
+    output_cost_per_token: 2.0e-05
+- model_name: auto
+  litellm_params:
+    model: auto_router/complexity_router
+    complexity_router_config:
+      classifier_type: heuristic
+      tiers:
+        SIMPLE: fast
+        MEDIUM: fast
+        COMPLEX: capable
+        REASONING: flagship
+      return_raw_model_name: true
+    complexity_router_default_model: capable
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 0
+litellm_settings:
+  drop_params: true

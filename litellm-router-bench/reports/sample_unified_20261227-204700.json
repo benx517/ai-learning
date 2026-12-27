@@ -1,12 +1,11 @@
 {
-  "ts": "20261227-113725",
+  "ts": "20261227-204700",
   "args": {
     "mode": "all",
-    "testset": "D:\\dev\\repos\\home-infra\\apps\\litellm\\bench\\testsets\\unified\\routing_eval.jsonl",
-    "out_dir": "D:/data/litellm/unified_eval_300",
-    "config": "D:\\dev\\repos\\home-infra\\apps\\litellm\\bench\\testsets\\config.yaml",
-    "env_file": "D:\\dev\\repos\\home-infra\\apps\\litellm\\bench\\testsets\\litellm.env",
-    "backup_dir": "D:\\dev\\repos\\home-infra\\apps\\litellm\\bench\\testsets\\backup",
+    "testset": "unified/routing_eval.jsonl",
+    "out_dir": ".",
+    "config": "config.yaml",
+    "env_file": "litellm.env",
     "gateway": "http://127.0.0.1:4000",
     "gateway_backend": "process",
     "gateway_bin": "",
@@ -73,10 +72,7 @@
       "cost": {
         "random": 0.014284,
         "type_best_loo": 0.032313,
-        "oracle_min": 0.018473,
-        "cost_per_correct_random": 0.024303,
-        "cost_per_correct_loo": 0.042998,
-        "cost_per_correct_oracle": 0.02291
+        "oracle_min": 0.018473
       }
     },
     "cost_subset": {
@@ -110,10 +106,7 @@
       "cost": {
         "random": 0.014284,
         "type_best_loo": 0.032313,
-        "oracle_min": 0.018473,
-        "cost_per_correct_random": 0.024303,
-        "cost_per_correct_loo": 0.042998,
-        "cost_per_correct_oracle": 0.02291
+        "oracle_min": 0.018473
       }
     },
     "per_benchmark": {
@@ -142,10 +135,7 @@
         "cost": {
           "random": 0.003643,
           "type_best_loo": 0.005393,
-          "oracle_min": 0.002809,
-          "cost_per_correct_random": 0.005487,
-          "cost_per_correct_loo": 0.007107,
-          "cost_per_correct_oracle": 0.003315
+          "oracle_min": 0.002809
         }
       },
       "LLMRouterBench": {
@@ -179,10 +169,7 @@
         "cost": {
           "random": 0.021884,
           "type_best_loo": 0.050622,
-          "oracle_min": 0.029662,
-          "cost_per_correct_random": 0.041033,
-          "cost_per_correct_loo": 0.068408,
-          "cost_per_correct_oracle": 0.038169
+          "oracle_min": 0.029662
         }
       }
     },
@@ -230,14 +217,25 @@
         "type_best_acc": 0.7333
       }
     },
-    "type_route": {
-      "affective": "mock-gpt-6.1-aster",
-      "instruction": "mock-gpt-6.1-aster",
-      "knowledge": "mock-gpt-6.1-aster",
-      "language": "mock-gpt-6.1-aster",
-      "logic": "mock-gpt-6.1-aster",
-      "math": "mock-gpt-6.1-aster",
-      "tool": "mock-gpt-6.1-aster"
+    "per_difficulty": {
+      "easy": {
+        "n": 100,
+        "mock-gpt-6-luna": 0.73,
+        "mock-gpt-6.1-sol": 0.89,
+        "mock-gpt-6.1-aster": 0.99
+      },
+      "medium": {
+        "n": 100,
+        "mock-gpt-6-luna": 0.46,
+        "mock-gpt-6.1-sol": 0.66,
+        "mock-gpt-6.1-aster": 0.84
+      },
+      "hard": {
+        "n": 100,
+        "mock-gpt-6-luna": 0.15,
+        "mock-gpt-6.1-sol": 0.31,
+        "mock-gpt-6.1-aster": 0.53
+      }
     },
     "deployments": [
       {
@@ -279,16 +277,15 @@
       "ok": 900,
       "errors": 0,
       "error_rate": 0.0,
-      "elapsed_s": 34.66,
-      "rps": 26.0,
-      "p50_ms": 302.6,
-      "p95_ms": 375.3,
-      "p99_ms": 398.5,
+      "elapsed_s": 36.83,
+      "rps": 24.4,
+      "p50_ms": 308.7,
+      "p95_ms": 492.2,
+      "p99_ms": 614.4,
       "sim_n": 900,
       "sim_accuracy": 0.6178,
       "sim_correct": 556,
       "cost_per_req": 0.00134353,
-      "cost_per_correct": 0.00217478,
       "link_check": {
         "n": 660,
         "agree": 660,
@@ -298,6 +295,23 @@
         "mock-gpt-6-luna": 300,
         "mock-gpt-6.1-sol": 300,
         "mock-gpt-6.1-aster": 300
+      },
+      "served_stats": {
+        "mock-gpt-6-luna": {
+          "requests": 300,
+          "sim_correct": 134,
+          "sim_n": 300
+        },
+        "mock-gpt-6.1-aster": {
+          "requests": 300,
+          "sim_correct": 236,
+          "sim_n": 300
+        },
+        "mock-gpt-6.1-sol": {
+          "requests": 300,
+          "sim_correct": 186,
+          "sim_n": 300
+        }
       },
       "served_distinct": 3,
       "per_type_sim": {
@@ -330,37 +344,141 @@
           "acc": 0.4778
         }
       },
+      "per_difficulty": {
+        "easy": {
+          "n": 300,
+          "acc": 0.87,
+          "served": {
+            "mock-gpt-6-luna": 100,
+            "mock-gpt-6.1-sol": 100,
+            "mock-gpt-6.1-aster": 100
+          }
+        },
+        "medium": {
+          "n": 300,
+          "acc": 0.6533,
+          "served": {
+            "mock-gpt-6-luna": 100,
+            "mock-gpt-6.1-sol": 100,
+            "mock-gpt-6.1-aster": 100
+          }
+        },
+        "hard": {
+          "n": 300,
+          "acc": 0.33,
+          "served": {
+            "mock-gpt-6-luna": 100,
+            "mock-gpt-6.1-sol": 100,
+            "mock-gpt-6.1-aster": 100
+          }
+        }
+      },
       "sample_errors": [],
       "arena_placeholder_n": 0,
       "per_group": {
         "single-luna": {
           "n": 300,
           "ok": 300,
+          "errors": 0,
+          "error_rate": 0.0,
           "sim_accuracy": 0.4467,
-          "p50_ms": 299.3,
-          "p95_ms": 391.6,
+          "sim_n": 300,
+          "sim_correct": 134,
+          "cost_per_req": 0.00026871,
+          "p50_ms": 298.1,
+          "p95_ms": 553.8,
+          "p99_ms": 637.1,
+          "link_check": {
+            "n": 220,
+            "agree": 220,
+            "rate": 1.0
+          },
           "served": {
             "mock-gpt-6-luna": 300
+          },
+          "per_difficulty": {
+            "easy": {
+              "n": 100,
+              "acc": 0.73
+            },
+            "medium": {
+              "n": 100,
+              "acc": 0.46
+            },
+            "hard": {
+              "n": 100,
+              "acc": 0.15
+            }
           }
         },
         "single-sol": {
           "n": 300,
           "ok": 300,
+          "errors": 0,
+          "error_rate": 0.0,
           "sim_accuracy": 0.62,
-          "p50_ms": 301.9,
-          "p95_ms": 359.1,
+          "sim_n": 300,
+          "sim_correct": 186,
+          "cost_per_req": 0.00107483,
+          "p50_ms": 311.4,
+          "p95_ms": 380.2,
+          "p99_ms": 403.6,
+          "link_check": {
+            "n": 220,
+            "agree": 220,
+            "rate": 1.0
+          },
           "served": {
             "mock-gpt-6.1-sol": 300
+          },
+          "per_difficulty": {
+            "easy": {
+              "n": 100,
+              "acc": 0.89
+            },
+            "medium": {
+              "n": 100,
+              "acc": 0.66
+            },
+            "hard": {
+              "n": 100,
+              "acc": 0.31
+            }
           }
         },
         "single-aster": {
           "n": 300,
           "ok": 300,
+          "errors": 0,
+          "error_rate": 0.0,
           "sim_accuracy": 0.7867,
-          "p50_ms": 306.7,
-          "p95_ms": 374.2,
+          "sim_n": 300,
+          "sim_correct": 236,
+          "cost_per_req": 0.00268707,
+          "p50_ms": 309.0,
+          "p95_ms": 376.6,
+          "p99_ms": 427.9,
+          "link_check": {
+            "n": 220,
+            "agree": 220,
+            "rate": 1.0
+          },
           "served": {
             "mock-gpt-6.1-aster": 300
+          },
+          "per_difficulty": {
+            "easy": {
+              "n": 100,
+              "acc": 0.99
+            },
+            "medium": {
+              "n": 100,
+              "acc": 0.84
+            },
+            "hard": {
+              "n": 100,
+              "acc": 0.53
+            }
           }
         }
       }
@@ -374,39 +492,55 @@
       "ok": 300,
       "errors": 0,
       "error_rate": 0.0,
-      "elapsed_s": 11.87,
-      "rps": 25.3,
-      "p50_ms": 306.8,
-      "p95_ms": 394.2,
-      "p99_ms": 412.7,
+      "elapsed_s": 14.72,
+      "rps": 20.4,
+      "p50_ms": 312.0,
+      "p95_ms": 740.1,
+      "p99_ms": 938.4,
       "sim_n": 300,
-      "sim_accuracy": 0.62,
-      "sim_correct": 186,
-      "cost_per_req": 0.00146565,
-      "cost_per_correct": 0.00236395,
+      "sim_accuracy": 0.6133,
+      "sim_correct": 184,
+      "cost_per_req": 0.00144111,
       "link_check": {
         "n": 220,
         "agree": 220,
         "rate": 1.0
       },
       "served": {
-        "mock-gpt-6.1-aster": 107,
-        "mock-gpt-6.1-sol": 102,
-        "mock-gpt-6-luna": 91
+        "mock-gpt-6.1-aster": 105,
+        "mock-gpt-6-luna": 102,
+        "mock-gpt-6.1-sol": 93
+      },
+      "served_stats": {
+        "mock-gpt-6.1-aster": {
+          "requests": 105,
+          "sim_correct": 86,
+          "sim_n": 105
+        },
+        "mock-gpt-6-luna": {
+          "requests": 102,
+          "sim_correct": 35,
+          "sim_n": 102
+        },
+        "mock-gpt-6.1-sol": {
+          "requests": 93,
+          "sim_correct": 63,
+          "sim_n": 93
+        }
       },
       "served_distinct": 3,
       "per_type_sim": {
         "affective": {
           "n": 40,
-          "acc": 0.375
+          "acc": 0.35
         },
         "instruction": {
           "n": 40,
-          "acc": 0.55
+          "acc": 0.575
         },
         "knowledge": {
           "n": 55,
-          "acc": 0.5636
+          "acc": 0.6
         },
         "language": {
           "n": 45,
@@ -418,11 +552,40 @@
         },
         "math": {
           "n": 50,
-          "acc": 0.78
+          "acc": 0.76
         },
         "tool": {
           "n": 30,
-          "acc": 0.5667
+          "acc": 0.4667
+        }
+      },
+      "per_difficulty": {
+        "easy": {
+          "n": 100,
+          "acc": 0.85,
+          "served": {
+            "mock-gpt-6.1-aster": 35,
+            "mock-gpt-6.1-sol": 33,
+            "mock-gpt-6-luna": 32
+          }
+        },
+        "medium": {
+          "n": 100,
+          "acc": 0.64,
+          "served": {
+            "mock-gpt-6.1-sol": 36,
+            "mock-gpt-6.1-aster": 32,
+            "mock-gpt-6-luna": 32
+          }
+        },
+        "hard": {
+          "n": 100,
+          "acc": 0.35,
+          "served": {
+            "mock-gpt-6-luna": 38,
+            "mock-gpt-6.1-aster": 38,
+            "mock-gpt-6.1-sol": 24
+          }
         }
       },
       "sample_errors": [],
@@ -437,43 +600,59 @@
       "ok": 300,
       "errors": 0,
       "error_rate": 0.0,
-      "elapsed_s": 12.07,
-      "rps": 24.9,
-      "p50_ms": 306.5,
-      "p95_ms": 405.2,
-      "p99_ms": 431.6,
+      "elapsed_s": 13.38,
+      "rps": 22.4,
+      "p50_ms": 319.4,
+      "p95_ms": 560.2,
+      "p99_ms": 589.3,
       "sim_n": 300,
-      "sim_accuracy": 0.6233,
-      "sim_correct": 187,
-      "cost_per_req": 0.0013645,
-      "cost_per_correct": 0.00218903,
+      "sim_accuracy": 0.64,
+      "sim_correct": 192,
+      "cost_per_req": 0.00129623,
       "link_check": {
         "n": 220,
         "agree": 220,
         "rate": 1.0
       },
       "served": {
-        "mock-gpt-6.1-sol": 104,
+        "mock-gpt-6.1-aster": 100,
         "mock-gpt-6-luna": 100,
-        "mock-gpt-6.1-aster": 96
+        "mock-gpt-6.1-sol": 100
+      },
+      "served_stats": {
+        "mock-gpt-6-luna": {
+          "requests": 100,
+          "sim_correct": 49,
+          "sim_n": 100
+        },
+        "mock-gpt-6.1-aster": {
+          "requests": 100,
+          "sim_correct": 80,
+          "sim_n": 100
+        },
+        "mock-gpt-6.1-sol": {
+          "requests": 100,
+          "sim_correct": 63,
+          "sim_n": 100
+        }
       },
       "served_distinct": 3,
       "per_type_sim": {
         "affective": {
           "n": 40,
-          "acc": 0.35
+          "acc": 0.375
         },
         "instruction": {
           "n": 40,
-          "acc": 0.5
+          "acc": 0.6
         },
         "knowledge": {
           "n": 55,
-          "acc": 0.5818
+          "acc": 0.6182
         },
         "language": {
           "n": 45,
-          "acc": 0.7333
+          "acc": 0.6889
         },
         "logic": {
           "n": 40,
@@ -481,11 +660,40 @@
         },
         "math": {
           "n": 50,
-          "acc": 0.82
+          "acc": 0.86
         },
         "tool": {
           "n": 30,
-          "acc": 0.5667
+          "acc": 0.5
+        }
+      },
+      "per_difficulty": {
+        "easy": {
+          "n": 100,
+          "acc": 0.87,
+          "served": {
+            "mock-gpt-6.1-aster": 35,
+            "mock-gpt-6-luna": 34,
+            "mock-gpt-6.1-sol": 31
+          }
+        },
+        "medium": {
+          "n": 100,
+          "acc": 0.73,
+          "served": {
+            "mock-gpt-6.1-aster": 36,
+            "mock-gpt-6.1-sol": 35,
+            "mock-gpt-6-luna": 29
+          }
+        },
+        "hard": {
+          "n": 100,
+          "acc": 0.32,
+          "served": {
+            "mock-gpt-6-luna": 37,
+            "mock-gpt-6.1-sol": 34,
+            "mock-gpt-6.1-aster": 29
+          }
         }
       },
       "sample_errors": [],
@@ -500,25 +708,41 @@
       "ok": 300,
       "errors": 0,
       "error_rate": 0.0,
-      "elapsed_s": 11.86,
-      "rps": 25.3,
-      "p50_ms": 303.6,
-      "p95_ms": 438.5,
-      "p99_ms": 642.6,
+      "elapsed_s": 11.97,
+      "rps": 25.1,
+      "p50_ms": 302.4,
+      "p95_ms": 373.1,
+      "p99_ms": 752.7,
       "sim_n": 300,
-      "sim_accuracy": 0.45,
-      "sim_correct": 135,
-      "cost_per_req": 0.00037198,
-      "cost_per_correct": 0.00082661,
+      "sim_accuracy": 0.4467,
+      "sim_correct": 134,
+      "cost_per_req": 0.00041741,
       "link_check": {
         "n": 220,
         "agree": 220,
         "rate": 1.0
       },
       "served": {
-        "mock-gpt-6-luna": 283,
-        "mock-gpt-6.1-aster": 10,
-        "mock-gpt-6.1-sol": 7
+        "mock-gpt-6-luna": 266,
+        "mock-gpt-6.1-sol": 25,
+        "mock-gpt-6.1-aster": 9
+      },
+      "served_stats": {
+        "mock-gpt-6-luna": {
+          "requests": 266,
+          "sim_correct": 103,
+          "sim_n": 266
+        },
+        "mock-gpt-6.1-sol": {
+          "requests": 25,
+          "sim_correct": 22,
+          "sim_n": 25
+        },
+        "mock-gpt-6.1-aster": {
+          "requests": 9,
+          "sim_correct": 9,
+          "sim_n": 9
+        }
       },
       "served_distinct": 3,
       "per_type_sim": {
@@ -532,7 +756,7 @@
         },
         "knowledge": {
           "n": 55,
-          "acc": 0.5091
+          "acc": 0.4727
         },
         "language": {
           "n": 45,
@@ -544,11 +768,39 @@
         },
         "math": {
           "n": 50,
-          "acc": 0.6
+          "acc": 0.62
         },
         "tool": {
           "n": 30,
           "acc": 0.2
+        }
+      },
+      "per_difficulty": {
+        "easy": {
+          "n": 100,
+          "acc": 0.71,
+          "served": {
+            "mock-gpt-6-luna": 82,
+            "mock-gpt-6.1-sol": 12,
+            "mock-gpt-6.1-aster": 6
+          }
+        },
+        "medium": {
+          "n": 100,
+          "acc": 0.47,
+          "served": {
+            "mock-gpt-6-luna": 92,
+            "mock-gpt-6.1-sol": 5,
+            "mock-gpt-6.1-aster": 3
+          }
+        },
+        "hard": {
+          "n": 100,
+          "acc": 0.16,
+          "served": {
+            "mock-gpt-6-luna": 92,
+            "mock-gpt-6.1-sol": 8
+          }
         }
       },
       "sample_errors": [],
@@ -563,16 +815,15 @@
       "ok": 300,
       "errors": 0,
       "error_rate": 0.0,
-      "elapsed_s": 12.28,
-      "rps": 24.4,
-      "p50_ms": 312.3,
-      "p95_ms": 405.6,
-      "p99_ms": 501.6,
+      "elapsed_s": 14.05,
+      "rps": 21.3,
+      "p50_ms": 320.9,
+      "p95_ms": 595.7,
+      "p99_ms": 643.9,
       "sim_n": 300,
       "sim_accuracy": 0.4467,
       "sim_correct": 134,
       "cost_per_req": 0.00026871,
-      "cost_per_correct": 0.00060158,
       "link_check": {
         "n": 220,
         "agree": 220,
@@ -580,6 +831,13 @@
       },
       "served": {
         "mock-gpt-6-luna": 300
+      },
+      "served_stats": {
+        "mock-gpt-6-luna": {
+          "requests": 300,
+          "sim_correct": 134,
+          "sim_n": 300
+        }
       },
       "served_distinct": 1,
       "per_type_sim": {
@@ -612,65 +870,27 @@
           "acc": 0.2
         }
       },
-      "sample_errors": [],
-      "arena_placeholder_n": 0
-    },
-    {
-      "id": "type_route",
-      "title": "按类型路由 type-route（route-<type> → 离线 per-type 最优部署）",
-      "notes": "分类器用真值 type 代替（oracle type）；映射见离线 type_best_choice: {\"affective\": \"mock-gpt-6.1-aster\", \"instruction\": \"mock-gpt-6.1-aster\", \"knowledge\": \"mock-gpt-6.1-aster\", \"language\": \"mock-gpt-6.1-aster\", \"logic\": \"mock-gpt-6.1-aster\", \"math\": \"mock-gpt-6.1-aster\", \"tool\": \"mock-gpt-6.1-aster\"}",
-      "strategy": "simple-shuffle",
-      "requests": 300,
-      "ok": 300,
-      "errors": 0,
-      "error_rate": 0.0,
-      "elapsed_s": 11.73,
-      "rps": 25.6,
-      "p50_ms": 301.3,
-      "p95_ms": 388.4,
-      "p99_ms": 397.9,
-      "sim_n": 300,
-      "sim_accuracy": 0.7867,
-      "sim_correct": 236,
-      "cost_per_req": 0.00268707,
-      "cost_per_correct": 0.00341576,
-      "link_check": {
-        "n": 220,
-        "agree": 220,
-        "rate": 1.0
-      },
-      "served": {
-        "mock-gpt-6.1-aster": 300
-      },
-      "served_distinct": 1,
-      "per_type_sim": {
-        "affective": {
-          "n": 40,
-          "acc": 0.425
+      "per_difficulty": {
+        "easy": {
+          "n": 100,
+          "acc": 0.73,
+          "served": {
+            "mock-gpt-6-luna": 100
+          }
         },
-        "instruction": {
-          "n": 40,
-          "acc": 0.725
+        "medium": {
+          "n": 100,
+          "acc": 0.46,
+          "served": {
+            "mock-gpt-6-luna": 100
+          }
         },
-        "knowledge": {
-          "n": 55,
-          "acc": 0.8182
-        },
-        "language": {
-          "n": 45,
-          "acc": 0.8889
-        },
-        "logic": {
-          "n": 40,
-          "acc": 0.925
-        },
-        "math": {
-          "n": 50,
-          "acc": 0.92
-        },
-        "tool": {
-          "n": 30,
-          "acc": 0.7333
+        "hard": {
+          "n": 100,
+          "acc": 0.15,
+          "served": {
+            "mock-gpt-6-luna": 100
+          }
         }
       },
       "sample_errors": [],
@@ -685,16 +905,15 @@
       "ok": 300,
       "errors": 0,
       "error_rate": 0.0,
-      "elapsed_s": 19.66,
-      "rps": 15.3,
-      "p50_ms": 518.3,
-      "p95_ms": 599.5,
-      "p99_ms": 635.7,
+      "elapsed_s": 20.75,
+      "rps": 14.5,
+      "p50_ms": 520.0,
+      "p95_ms": 738.6,
+      "p99_ms": 880.2,
       "sim_n": 300,
       "sim_accuracy": 0.4467,
       "sim_correct": 134,
       "cost_per_req": 0.00026871,
-      "cost_per_correct": 0.00060158,
       "link_check": {
         "n": 220,
         "agree": 220,
@@ -702,6 +921,13 @@
       },
       "served": {
         "mock-gpt-6-luna": 300
+      },
+      "served_stats": {
+        "mock-gpt-6-luna": {
+          "requests": 300,
+          "sim_correct": 134,
+          "sim_n": 300
+        }
       },
       "served_distinct": 1,
       "per_type_sim": {
@@ -734,28 +960,50 @@
           "acc": 0.2
         }
       },
+      "per_difficulty": {
+        "easy": {
+          "n": 100,
+          "acc": 0.73,
+          "served": {
+            "mock-gpt-6-luna": 100
+          }
+        },
+        "medium": {
+          "n": 100,
+          "acc": 0.46,
+          "served": {
+            "mock-gpt-6-luna": 100
+          }
+        },
+        "hard": {
+          "n": 100,
+          "acc": 0.15,
+          "served": {
+            "mock-gpt-6-luna": 100
+          }
+        }
+      },
       "sample_errors": [],
       "arena_placeholder_n": 0
     },
     {
       "id": "complexity",
-      "title": "auto 分类器 complexity_router（fast=mock-gpt-6-luna，capable=mock-gpt-6.1-sol）",
-      "notes": "heuristic 本地规则；SIMPLE/MEDIUM→fast，COMPLEX/REASONING→capable，分类失败默认 capable",
+      "title": "auto 分类器 complexity_router（fast=mock-gpt-6-luna，capable=mock-gpt-6.1-sol，flagship=mock-gpt-6.1-aster）",
+      "notes": "heuristic 本地规则；SIMPLE/MEDIUM→fast，COMPLEX→capable，REASONING→flagship，分类失败默认 capable",
       "strategy": "simple-shuffle",
       "requests": 300,
       "ok": 300,
       "errors": 0,
       "error_rate": 0.0,
-      "elapsed_s": 13.56,
-      "rps": 22.1,
-      "p50_ms": 354.1,
-      "p95_ms": 435.3,
-      "p99_ms": 452.4,
+      "elapsed_s": 15.71,
+      "rps": 19.1,
+      "p50_ms": 372.1,
+      "p95_ms": 643.5,
+      "p99_ms": 714.5,
       "sim_n": 300,
-      "sim_accuracy": 0.4967,
-      "sim_correct": 149,
-      "cost_per_req": 0.0006245,
-      "cost_per_correct": 0.00125738,
+      "sim_accuracy": 0.5133,
+      "sim_correct": 154,
+      "cost_per_req": 0.00130832,
       "link_check": {
         "n": 220,
         "agree": 220,
@@ -763,13 +1011,31 @@
       },
       "served": {
         "mock-gpt-6-luna": 215,
-        "mock-gpt-6.1-sol": 85
+        "mock-gpt-6.1-aster": 81,
+        "mock-gpt-6.1-sol": 4
       },
-      "served_distinct": 2,
+      "served_stats": {
+        "mock-gpt-6-luna": {
+          "requests": 215,
+          "sim_correct": 96,
+          "sim_n": 215
+        },
+        "mock-gpt-6.1-aster": {
+          "requests": 81,
+          "sim_correct": 55,
+          "sim_n": 81
+        },
+        "mock-gpt-6.1-sol": {
+          "requests": 4,
+          "sim_correct": 3,
+          "sim_n": 4
+        }
+      },
+      "served_distinct": 3,
       "per_type_sim": {
         "affective": {
           "n": 40,
-          "acc": 0.35
+          "acc": 0.425
         },
         "instruction": {
           "n": 40,
@@ -785,7 +1051,7 @@
         },
         "logic": {
           "n": 40,
-          "acc": 0.875
+          "acc": 0.925
         },
         "math": {
           "n": 50,
@@ -796,6 +1062,33 @@
           "acc": 0.2
         }
       },
+      "per_difficulty": {
+        "easy": {
+          "n": 100,
+          "acc": 0.75,
+          "served": {
+            "mock-gpt-6-luna": 73,
+            "mock-gpt-6.1-aster": 27
+          }
+        },
+        "medium": {
+          "n": 100,
+          "acc": 0.54,
+          "served": {
+            "mock-gpt-6-luna": 70,
+            "mock-gpt-6.1-aster": 26,
+            "mock-gpt-6.1-sol": 4
+          }
+        },
+        "hard": {
+          "n": 100,
+          "acc": 0.25,
+          "served": {
+            "mock-gpt-6-luna": 72,
+            "mock-gpt-6.1-aster": 28
+          }
+        }
+      },
       "sample_errors": [],
       "arena_placeholder_n": 0
     }
@@ -804,49 +1097,48 @@
     "1": {
       "n": 300,
       "errors": 0,
-      "elapsed_s": 13.65,
-      "rps": 22.0,
-      "p50_ms": 44.2,
-      "p95_ms": 64.5,
-      "p99_ms": 82.1
+      "elapsed_s": 13.51,
+      "rps": 22.2,
+      "p50_ms": 40.6,
+      "p95_ms": 64.6,
+      "p99_ms": 122.3
     },
     "2": {
       "n": 300,
       "errors": 0,
-      "elapsed_s": 11.36,
+      "elapsed_s": 11.35,
       "rps": 26.4,
-      "p50_ms": 73.1,
-      "p95_ms": 104.8,
-      "p99_ms": 122.4
+      "p50_ms": 72.9,
+      "p95_ms": 96.3,
+      "p99_ms": 140.3
     },
     "4": {
       "n": 300,
       "errors": 0,
-      "elapsed_s": 11.2,
-      "rps": 26.8,
-      "p50_ms": 145.2,
-      "p95_ms": 192.4,
-      "p99_ms": 251.3
+      "elapsed_s": 11.34,
+      "rps": 26.5,
+      "p50_ms": 147.4,
+      "p95_ms": 192.9,
+      "p99_ms": 206.8
     },
     "8": {
       "n": 300,
       "errors": 0,
-      "elapsed_s": 11.31,
-      "rps": 26.5,
-      "p50_ms": 297.4,
-      "p95_ms": 343.8,
-      "p99_ms": 357.0
+      "elapsed_s": 11.79,
+      "rps": 25.4,
+      "p50_ms": 310.4,
+      "p95_ms": 395.3,
+      "p99_ms": 464.3
     },
     "16": {
       "n": 300,
       "errors": 0,
-      "elapsed_s": 11.54,
-      "rps": 26.0,
-      "p50_ms": 607.8,
-      "p95_ms": 704.3,
-      "p99_ms": 819.5
+      "elapsed_s": 13.18,
+      "rps": 22.8,
+      "p50_ms": 709.8,
+      "p95_ms": 777.1,
+      "p99_ms": 796.5
     }
   },
-  "restore_ok": true,
-  "backup_note": "切换前自动备份 `D:\\dev\\repos\\home-infra\\apps\\litellm\\bench\\testsets\\backup\\eval-20261227-113725\\config.yaml` (sha256 d5692fa19b47…)"
+  "config_note": "按配置渲染到 `configs/<配置>.yaml` 并直接以该文件启动网关"
 }

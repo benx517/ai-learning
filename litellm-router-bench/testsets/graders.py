@@ -1,7 +1,7 @@
 """统一测试集判分器（供 mock 链路核对与将来 live 复用）。
 
 grade(row, content) -> {"graded": bool, "correct": bool|None, "extracted": str, "detail": str}
-判分口径见《统一路由测试集与评测方案》3.4：
+判分口径见《路由测试集与设计》3.4：
   mcq_letter : 提取选项字母，与 answer.accept 比较（不区分大小写）
   numeric    : 提取数值，与 answer.value 容差比较
   exact      : 归一化字符串（trim + 小写 + 压缩空白）精确比较

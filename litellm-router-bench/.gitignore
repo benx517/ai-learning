@@ -1,7 +1,0 @@
-# 运行产物（不入库）
-datasets/active.yaml
-datasets/mock_hits.jsonl
-datasets/postgres/
-reports/report_*.md
-reports/report_*.json
-__pycache__/

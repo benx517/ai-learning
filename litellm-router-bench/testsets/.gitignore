@@ -1,7 +1,6 @@
-# 无 Docker 运行产物（不入库）
+# 本机运行产物（不入库）；litellm.env 为测试用本地配置，随目录分发
 .venv/
 .runtime/
-litellm.env
 backup/
 reports/
 mock_hits.jsonl

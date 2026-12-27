@@ -8,7 +8,7 @@
   .venv/Scripts/python gateway_ctl.py stop
 
 要点：
-  - start 会把对应配置渲染到 <EVAL_HOME>/.gateway/<id>.yaml（不改动 config.yaml），
+  - start 会把对应配置渲染到 <EVAL_HOME>/configs/<id>.yaml（不改动 config.yaml），
     以隐藏后台守护进程拉起 litellm 并保持其 stdin 管道打开（litellm supervisor 在 stdin EOF 时会退出），
     网关日志写 <EVAL_HOME>/gateway.log，守护日志写 .gateway/daemon.log，状态写 .gateway/meta.json。
   - stop 结束守护进程及其子进程树；关闭终端窗口后网关仍会继续运行。
@@ -144,7 +144,7 @@ def _load_plans(args):
     _configure_runtime(args)
     rows = [json.loads(l) for l in R.TESTSET.read_text(encoding="utf-8").splitlines() if l.strip()]
     offline = R.run_offline(rows)
-    plans = {p["id"]: p for p in R.build_plans(offline["type_route"])}
+    plans = {p["id"]: p for p in R.build_plans()}
     return plans
 
 
@@ -251,8 +251,9 @@ def cmd_start(args):
     expect_groups = sorted({m["model_name"] for m in plan["model_list"]})
     STATE_DIR.mkdir(parents=True, exist_ok=True)
 
-    # 渲染配置（不改动 config.yaml）
-    cfg_path = (STATE_DIR / f"{plan['id']}.yaml").resolve()
+    # 渲染配置（不改动 config.yaml；与 run_unified_eval 共用 configs/<id>.yaml）
+    R.CONFIGS_DIR.mkdir(parents=True, exist_ok=True)
+    cfg_path = (R.CONFIGS_DIR / f"{plan['id']}.yaml").resolve()
     cfg_path.write_text(R.render_config(plan), encoding="utf-8")
 
     meta = _read_meta()
@@ -396,7 +397,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_start = sub.add_parser("start", help="按评测配置启动独立网关（后台守护，关闭窗口不退出）")
-    p_start.add_argument("--config-id", required=True, help="配置 id: single,shuffle,least_busy,latency,cost,type_route,fallback,complexity")
+    p_start.add_argument("--config-id", required=True, help="配置 id: single,shuffle,least_busy,latency,cost,fallback,complexity")
     p_start.add_argument("--timeout", type=int, default=180)
     _add_common(p_start)
 

@@ -6,7 +6,7 @@
   .runtime/pgdata/       本脚本初始化的数据目录
   .runtime/pg.log        PostgreSQL 日志
   .runtime/download/     下载缓存
-  config.yaml            网关基础配置（运行器会备份/替换/恢复）
+  config.yaml            网关基础配置（评测不改动它；各配置写到 configs/<配置>.yaml）
   litellm.env            本地网关环境变量（LITELLM_MASTER_KEY / DATABASE_URL，勿提交）
 
 用法：
@@ -55,8 +55,8 @@ PG_JAR_URL = os.environ.get(
 )
 
 BASE_CONFIG = """# testsets/config.yaml — 本机 pip 运行时的网关基础配置（仅 mock，不含真实上游 Key）。
-# 三个模型组：fast（mock-gpt-6-luna）、capable（mock-gpt-6.1-sol）、auto（complexity_router 虚拟路由）。
-# run_unified_eval.py --mode mock 会先备份本文件，再逐配置替换为评测配置，结束后恢复。
+# 三个模型组 fast（luna）/ capable（sol）/ flagship（aster），外加 auto（complexity_router 虚拟路由，按难易在三个模型组间分流）。
+# run_unified_eval.py --mode mock 不会改动本文件：各评测配置写到 configs/<配置>.yaml 并直接用于启动网关。
 model_list:
   - model_name: fast
     litellm_params:
@@ -78,6 +78,16 @@ model_list:
       id: mock-gpt-6.1-sol
       input_cost_per_token: 4.0e-06
       output_cost_per_token: 8.0e-06
+  - model_name: flagship
+    litellm_params:
+      model: openai/mock-gpt-6.1-aster
+      api_base: http://127.0.0.1:{mock_port}/deploy/mock-gpt-6.1-aster/v1
+      api_key: mock-key
+      timeout: 30
+    model_info:
+      id: mock-gpt-6.1-aster
+      input_cost_per_token: 1.0e-05
+      output_cost_per_token: 2.0e-05
   - model_name: auto
     litellm_params:
       model: auto_router/complexity_router
@@ -87,7 +97,7 @@ model_list:
           SIMPLE: fast
           MEDIUM: fast
           COMPLEX: capable
-          REASONING: capable
+          REASONING: flagship
         return_raw_model_name: true
       complexity_router_default_model: capable
 router_settings:
