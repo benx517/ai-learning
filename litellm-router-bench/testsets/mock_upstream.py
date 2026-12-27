@@ -1,7 +1,7 @@
 """Mock 上游 v2：按统一测试集 + ref_matrix 逐样本/逐部署模拟对错。
 
 仅依赖 Python 标准库。供统一路由评测（run_unified_eval.py --mode mock）使用，
-由当前 :4000 网关调用（容器内经 host.docker.internal 访问本机端口）。
+由本机 :4000 网关调用（同机 127.0.0.1 访问本端口）。
 
 URL 约定（与旧 mock_upstream.py 兼容）：
     /deploy/<tag>/v1/chat/completions
@@ -18,8 +18,8 @@ URL 约定（与旧 mock_upstream.py 兼容）：
 模拟对错规则（确定性，无随机）：
     1. 定位样本：优先请求体 `user` 字段 = 统一测试集 id；否则按 messages 文本 sha256 精确匹配。
     2. 部署（如 mock-gpt-6-luna / mock-gpt-6.1-sol / mock-gpt-6.1-aster）的分数 =
-       该样本 ref_matrix.scores[部署列号]（列号取 ref_matrix.deployment_cols[部署 id]，
-       旧 v1 样本无该字段时退回 ref_col 0/3/9）；score >= 0.5 判对。
+       该样本 ref_matrix.scores[部署列号]（列号取 ref_matrix.deployment_cols[部署 id]）；
+       score >= 0.5 判对。
     3. 无 ref_matrix 的样本：按 md5(sample_id+tag) 的 70% 门限占位，
        仅用于跑通链路，报告标注 placeholder，不计入模拟质量对比。
     4. 回答内容：
@@ -106,7 +106,7 @@ def pick_correct(row: dict, tag: str):
         k = ref_slot(row, dep)
         s = float(scores[k])
         return s >= THRESHOLD, s, False
-    # 无矩阵（RouterArena 50 条）：占位规则
+    # 无矩阵样本：占位规则（当前 300 条全部有矩阵，不会走到这里）
     h = int(hashlib.md5(f"{row['id']}|{tag}".encode()).hexdigest()[:8], 16)
     return (h % 100) < 70, None, True
 

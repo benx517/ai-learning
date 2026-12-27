@@ -1,4 +1,4 @@
-"""独立管理 mock 评测用的 LiteLLM 网关（无 Docker / process 模式）。
+"""独立管理 mock 评测用的 LiteLLM 网关（本机 pip 进程模式）。
 
 用途：把「起网关」与「跑评测」解耦，网关启动一次后可反复跑同一配置的评测，不必每次重启：
   .venv/Scripts/python gateway_ctl.py start --config-id single
@@ -134,7 +134,6 @@ def _configure_runtime(args):
     R.CONFIG_PATH = default_config()
     R.ENV_PATH = Path(args.env_file) if args.env_file else default_env_file(R.CONFIG_PATH)
     R.GATEWAY = _gateway_url(args)
-    R.GATEWAY_BACKEND = "process"
     R.GATEWAY_BIN = args.gateway_bin or ""
     R.MOCK_PORT = int(args.mock_port)
     R.MOCK_HOST = args.mock_host or "127.0.0.1"
@@ -271,7 +270,7 @@ def cmd_start(args):
 
     exe = R._default_gateway_bin()
     if not exe or not Path(exe).exists():
-        raise SystemExit(f"litellm executable not found: {exe}（先运行 nodocker_env.py setup 或用 --gateway-bin 指定）")
+        raise SystemExit(f"litellm executable not found: {exe}（先运行 local_env.py setup 或用 --gateway-bin 指定）")
 
     DAEMON_LOG.parent.mkdir(parents=True, exist_ok=True)
     log_fh = open(DAEMON_LOG, "a", encoding="utf-8")

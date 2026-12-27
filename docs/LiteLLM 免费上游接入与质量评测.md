@@ -9,7 +9,7 @@
 - **持久化**：PostgreSQL 16（`LiteLLM_VerificationToken` 虚拟 Key、`LiteLLM_SpendLogs` 消费日志、UI 配置）。
 - **上游配置**：`config.yaml` 只引用 `os.environ/<VAR>`，真实 Key 放仓库外 `litellm.env`（不入库、不提交）。
 - **路由策略**：`simple-shuffle`、`num_retries: 2`、组间 `fallbacks`（`glm-free -> [sf-free, ms-free]`、`sf-free -> [ms-free]`）、`drop_params: true`。
-- **生成脚本**：读取 env 中非空 Key → 各家 `/models` 过滤模型 ID → 真实 ping 预检（至少 1 个 200 才写入）→ 备份旧 `config.yaml` → 重写配置并重建网关容器 → 逐组 ping 输出 PASS/FAIL；支持 `--dry-run` / `--verify-only`。
+- **生成脚本**：读取 env 中非空 Key → 各家 `/models` 过滤模型 ID → 真实 ping 预检（至少 1 个 200 才写入）→ 备份旧 `config.yaml` → 重写配置并重启网关 → 逐组 ping 输出 PASS/FAIL；支持 `--dry-run` / `--verify-only`。
 
 ## 2. 免费上游实测
 

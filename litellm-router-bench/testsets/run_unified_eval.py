@@ -1,4 +1,4 @@
-"""统一路由评测运行器：offline 离线矩阵回放 + mock 网关实跑（复用现有 LiteLLM 网关）。
+"""统一路由评测运行器：offline 离线矩阵回放 + mock 网关实跑（本机 pip litellm 进程）。
 
 用法（脚本不写死绝对路径，整个目录复制到任意位置即可运行）：
   python run_unified_eval.py --mode offline
@@ -15,22 +15,17 @@
   --env-file   网关 env 文件（含 LITELLM_MASTER_KEY），默认与 config 同目录或脚本目录
   --backup-dir 配置自动备份目录，默认 $LITELLM_BACKUP_DIR / config 同目录 backup/
   --gateway    网关地址（默认 http://127.0.0.1:4000，或 $LITELLM_GATEWAY）
-  --gateway-backend  docker（默认，重启容器）| process（本机进程，无 Docker 模式，或 $LITELLM_GATEWAY_BACKEND）
-  --gateway-bin     process 模式的 litellm 可执行文件（默认 <脚本目录>/.venv/.../litellm.exe 或 PATH，或 $LITELLM_GATEWAY_BIN）
-  --container  网关容器名（仅 docker 模式，默认 litellm，或 $LITELLM_CONTAINER）
+  --gateway-bin litellm 可执行文件（默认 <脚本目录>/.venv/.../litellm.exe 或 PATH，或 $LITELLM_GATEWAY_BIN）
   --mock-port  mock 上游端口（默认 4120，或 $LITELLM_MOCK_PORT）
-  --mock-host  网关访问 mock 上游的地址（docker 默认 host.docker.internal；process 默认 127.0.0.1；或 $LITELLM_MOCK_HOST）
+  --mock-host  网关访问 mock 上游的地址（默认 127.0.0.1，或 $LITELLM_MOCK_HOST）
 
 要点：
-  - mock 模式会先备份 `--config` 指向的 config.yaml，逐配置替换为 mock 配置并重启网关：
-    docker 模式执行 `docker restart <container>`；process 模式用 `--gateway-bin --config ... --port ...` 拉起重启本机进程
-    （env 取自 `--env-file`，日志写 <out-dir>/gateway.log）。结束后（含异常）在 finally 中恢复备份并做健康校验；
-    process 模式默认校验后停止网关进程（`--keep-gateway` 可保留）。mock 上游由本脚本自动拉起（默认端口 4120），
+  - mock 模式会先备份 `--config` 指向的 config.yaml，逐配置替换为 mock 配置并用 `--gateway-bin --config ... --port ...`
+    拉起/重启本机 litellm 进程（env 取自 `--env-file`，日志写 <out-dir>/gateway.log）。结束后（含异常）在 finally 中
+    恢复备份并做健康校验；默认校验后停止网关进程（`--keep-gateway` 可保留）。mock 上游由本脚本自动拉起（默认端口 4120），
     网关经 <mock-host>:<mock-port> 访问。
   - 所有质量指标均为模拟口径（mode=mock, simulated_quality=true）：
-    有 ref_matrix 的样本按落点部署对应列 `scores[列号] >= 0.5` 判定（列号取 ref_matrix.deployment_cols，
-    旧 v1 样本退回 ref_col 0/3/9）；
-    无矩阵样本（如旧 v1 的 RouterArena 50 条）仅用 mock 上游的占位对错，不计入模拟质量对比。
+    300 条样本均有 ref_matrix，按落点部署对应列 `scores[列号] >= 0.5` 判定（列号取 ref_matrix.deployment_cols）。
   - 不调用任何真实 LLM 上游；不读取上游 API Key（只用 master key 调本地网关管理接口）。
 """
 import argparse
@@ -73,12 +68,11 @@ CONFIG_PATH = default_config()
 ENV_PATH = default_env_file(CONFIG_PATH)
 BACKUP_ROOT = default_backup_dir(CONFIG_PATH)
 GATEWAY = os.environ.get("LITELLM_GATEWAY", "http://127.0.0.1:4000").rstrip("/")
-CONTAINER = os.environ.get("LITELLM_CONTAINER", "litellm")
 MOCK_PORT = int(os.environ.get("LITELLM_MOCK_PORT", "4120"))
 MOCK_HOST = os.environ.get("LITELLM_MOCK_HOST", "")
-GATEWAY_BACKEND = os.environ.get("LITELLM_GATEWAY_BACKEND", "docker")
+GATEWAY_BACKEND = "process"
 GATEWAY_BIN = os.environ.get("LITELLM_GATEWAY_BIN", "")
-DEPLOY_BASE = f"http://{MOCK_HOST or 'host.docker.internal'}:{MOCK_PORT}/deploy"
+DEPLOY_BASE = f"http://{MOCK_HOST or '127.0.0.1'}:{MOCK_PORT}/deploy"
 GATEWAY_PROC = None
 GATEWAY_LOG_FH = None
 REAL_GROUPS = ["glm-free", "sf-free", "ms-free"]
@@ -172,7 +166,7 @@ def wait_gateway(key, expect_groups=None, timeout=180):
     deadline = time.time() + timeout
     last = ""
     while time.time() < deadline:
-        if GATEWAY_BACKEND == "process" and GATEWAY_PROC is not None and GATEWAY_PROC.poll() is not None:
+        if GATEWAY_PROC is not None and GATEWAY_PROC.poll() is not None:
             return False, f"gateway process exited rc={GATEWAY_PROC.returncode}；见 {OUT_DIR / 'gateway.log'} 末尾"
         st, _, _ = http_json(GATEWAY + "/health/liveliness", timeout=3)
         if st == 200:
@@ -247,18 +241,18 @@ def stop_gateway_process():
 
 
 def start_gateway_process():
-    """以本机进程方式启动 litellm 网关（pip 安装，无需 Docker）。"""
+    """以本机进程方式启动 litellm 网关（pip 安装）。"""
     global GATEWAY_PROC, GATEWAY_LOG_FH
     exe = _default_gateway_bin()
     exe_s = str(exe)
     if os.sep in exe_s or (os.altsep and os.altsep in exe_s):
         if not exe.exists():
-            return 1, f"gateway bin not found: {exe}（先运行 nodocker_env.py setup 或用 --gateway-bin 指定）"
+            return 1, f"gateway bin not found: {exe}（先运行 local_env.py setup 或用 --gateway-bin 指定）"
         cmd_bin = exe_s
     else:
         found = shutil.which(exe_s)
         if not found:
-            return 1, f"litellm executable not found: {exe_s}（先运行 nodocker_env.py setup 或用 --gateway-bin 指定）"
+            return 1, f"litellm executable not found: {exe_s}（先运行 local_env.py setup 或用 --gateway-bin 指定）"
         cmd_bin = found
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     GATEWAY_LOG_FH = open(OUT_DIR / "gateway.log", "a", encoding="utf-8")
@@ -286,12 +280,8 @@ def start_gateway_process():
 
 
 def restart_gateway():
-    if GATEWAY_BACKEND == "process":
-        stop_gateway_process()
-        return start_gateway_process()
-    p = subprocess.run(["docker", "restart", CONTAINER], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=180)
-    return p.returncode, (p.stderr or "").strip()[:300]
+    stop_gateway_process()
+    return start_gateway_process()
 
 
 # ----------------------------------------------------------------------------- configs
@@ -436,7 +426,7 @@ def _choose_dep(rows_subset, use_cost=False):
             cs = [_dep_cost(r, d) for r in rows_subset]
             if cs and all(c is not None for c in cs):
                 cost = sum(cs) / len(cs)
-        key = (-m, cost, d["ref_col"])
+        key = (-m, cost, DEPLOYMENTS.index(d))
         if best is None or key < best[0]:
             best = (key, d["id"])
     return best[1]
@@ -457,7 +447,7 @@ def evaluate_rows(rows, label=""):
 
     # best single（固定某一个部署）
     single_accs = {d["id"]: mean(_dep_score(r, d) for r in rows) for d in DEPLOYMENTS}
-    best_single_id = max(DEPLOYMENTS, key=lambda d: (single_accs[d["id"]], -d["ref_col"]))["id"]
+    best_single_id = max(DEPLOYMENTS, key=lambda d: (single_accs[d["id"]], -DEPLOYMENTS.index(d)))["id"]
     best_single = single_accs[best_single_id]
 
     groups = collections.defaultdict(list)
@@ -477,7 +467,7 @@ def evaluate_rows(rows, label=""):
         if others:
             dep_id = _choose_dep(others, use_cost=has_cost)
         else:
-            dep_id = max(DEPLOYMENTS, key=lambda d: (_dep_score(r, d), -d["ref_col"]))["id"]
+            dep_id = max(DEPLOYMENTS, key=lambda d: (_dep_score(r, d), -DEPLOYMENTS.index(d)))["id"]
         loo_vals.append(_dep_score(r, dep_id))
     loo = mean(loo_vals)
 
@@ -530,7 +520,7 @@ def run_offline(rows):
     cost_rows = [r for r in matrix if r["ref_matrix"].get("costs")]
     res["cost_subset"] = evaluate_rows(cost_rows, "带成本子集(RB+LLM)") if cost_rows else None
     per_bench = {}
-    for b in ("RouterBench", "RouterEval", "LLMRouterBench"):
+    for b in ("RouterBench", "LLMRouterBench"):
         sub = [r for r in matrix if r["source"]["benchmark"] == b]
         if sub:
             per_bench[b] = evaluate_rows(sub, b)
@@ -551,7 +541,7 @@ def run_offline(rows):
     res["per_type"] = per_type
     res["type_route"] = {t: v["type_best_dep"] for t, v in per_type.items()}
     res["deployments"] = [
-        {k: d[k] for k in ("id", "short", "model", "ref_col", "tier", "price_mult", "delay_ms", "note")}
+        {k: d[k] for k in ("id", "short", "model", "tier", "price_mult", "delay_ms", "note")}
         for d in DEPLOYMENTS
     ]
     return res
@@ -771,17 +761,13 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
     L = []
     placeholder_n = manifest["total"] - manifest["matrix_rows"]
     sim_n = manifest.get("matrix_rows", 0)
-    uses_dep_cols = any((r.get("ref_matrix") or {}).get("deployment_cols") for r in rows)
-    col_rule = ("按每行 `ref_matrix.deployment_cols` 的列号取对应模型列（每个来源显式选 cheap/mid/flagship 三列）"
-                if uses_dep_cols else "分别读取样本 `ref_matrix` 的索引列 0 / 3 / 9（越界取最后一列）")
+    col_rule = "按每行 `ref_matrix.deployment_cols` 的列号取对应模型列（每个来源显式选 cheap/mid/flagship 三列）"
     L += ["# 统一路由评测报告（offline + mock）", "",
           f"- 时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}；范围：**offline + mock，无真实 LLM 调用**",
           "- 口径声明：mock 质量均为**模拟口径**（`mode=mock, simulated_quality=true`），按 `ref_matrix` 逐样本判定，不代表任何真实模型能力",
           f"- 测试集：`{TESTSET}`，{manifest['total']} 条（有矩阵 {manifest['matrix_rows']} / 有 GT {manifest['gt_rows']}"
           + (f" / 无矩阵占位 {placeholder_n}" if placeholder_n else "") + f"），sha256 `{manifest['sha256'][:16]}…`",
-          (f"- 网关：`{GATEWAY}`（本机进程 `{_default_gateway_bin().name}`，无 Docker / `--gateway-backend process`）；mock 上游：本机 `:{MOCK_PORT}`"
-           if GATEWAY_BACKEND == "process" else
-           f"- 网关：`{GATEWAY}`（容器 `{CONTAINER}`）；mock 上游：本机 `:{MOCK_PORT}`（容器经 {MOCK_HOST} 访问）"),
+          f"- 网关：`{GATEWAY}`（本机进程 `{_default_gateway_bin().name}`）；mock 上游：本机 `:{MOCK_PORT}`",
           f"- 并发：{args.concurrency}；超时：{args.timeout}s；限定样本：{args.limit or '全部'}",
           f"- 配置备份与恢复：{backup_note}；结束恢复校验：{'OK' if restore_ok else 'FAILED（请按 §6.1 手动恢复）'}",
           "",
@@ -789,21 +775,15 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
 
     if offline:
         ov = offline["overall"]
-        if uses_dep_cols:
-            L += ["**部署列映射（3 个命名 mock 部署；每个来源按本地模型池显式选 cheap/mid/flagship 三列）**", "",
-                  "| 部署标识 | 模型 | 定位 | 虚拟价格倍数 | latency 注入 |", "|---|---|---|---|---|"]
-            for d in offline.get("deployments", []):
-                L.append(f"| `{d['id']}` | `{d['model']}` | {d['tier']} | {d['price_mult']}x | {d['delay_ms']}ms |")
-            triads = manifest.get("deployment_triads") or {}
-            if triads:
-                L += ["", "| 来源 | luna 列 | sol 列 | aster 列 |", "|---|---|---|---|"]
-                for k, v in triads.items():
-                    L.append(f"| {k} | `{v['luna_model']}` | `{v['sol_model']}` | `{v['aster_model']}` |")
-        else:
-            L += ["**部署映射（3 个命名 mock 部署；ref_matrix 列从 0 起算）**", "",
-                  "| 部署标识 | 模型 | ref_matrix 列 | 定位 | 虚拟价格倍数 | latency 注入 |", "|---|---|---|---|---|---|"]
-            for d in offline.get("deployments", []):
-                L.append(f"| `{d['id']}` | `{d['model']}` | {d['ref_col']} | {d['tier']} | {d['price_mult']}x | {d['delay_ms']}ms |")
+        L += ["**部署列映射（3 个命名 mock 部署；每个来源按本地模型池显式选 cheap/mid/flagship 三列）**", "",
+              "| 部署标识 | 模型 | 定位 | 虚拟价格倍数 | latency 注入 |", "|---|---|---|---|---|"]
+        for d in offline.get("deployments", []):
+            L.append(f"| `{d['id']}` | `{d['model']}` | {d['tier']} | {d['price_mult']}x | {d['delay_ms']}ms |")
+        triads = manifest.get("deployment_triads") or {}
+        if triads:
+            L += ["", "| 来源 | luna 列 | sol 列 | aster 列 |", "|---|---|---|---|"]
+            for k, v in triads.items():
+                L.append(f"| {k} | `{v['luna_model']}` | `{v['sol_model']}` | `{v['aster_model']}` |")
         L += ["", f"## 1. 离线矩阵回放（{ov['n']} 条有矩阵样本；部署口径：{col_rule}）", "",
               "| 策略 | 模拟准确率 | 说明 |", "|---|---|---|",
               f"| Random（逐题均匀期望） | {ov['random']*100:.1f}% | 3 个部署逐题取平均 |",
@@ -883,7 +863,6 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
           "  `cost/req` 用配置里的虚拟定价（luna=1x、sol=4x、aster=10x；input=1e-6*倍数、output=2e-6*倍数）乘响应 usage 计算，",
           "  仅用于验证成本路由/统计，不是真实价格。",
           "- latency 配置按部署注入延迟（luna=5ms、sol=80ms、aster=250ms），P50/P95 偏高属预期；latency-based-routing 需要若干请求预热。",
-          "- 本报告不包含 T01~T10 的机制回归结果（那套仍在 `run_bench.py` 独立运行）。",
           "- 报告由 `testsets/run_unified_eval.py` 生成；配置模板、mock 上游与 grader 同目录。", ""]
 
     md_path.write_text("\n".join(L), encoding="utf-8")
@@ -900,7 +879,7 @@ def write_report(ts, rows, manifest, offline, mock_results, ladder, backup_note,
 # ----------------------------------------------------------------------------- main
 def main():
     global TESTSET, OUT_DIR, REPORT_DIR, MOCK_HITS, CONFIG_PATH, ENV_PATH, BACKUP_ROOT
-    global GATEWAY, CONTAINER, MOCK_PORT, MOCK_HOST, DEPLOY_BASE
+    global GATEWAY, MOCK_PORT, MOCK_HOST, DEPLOY_BASE
     global GATEWAY_BACKEND, GATEWAY_BIN
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["offline", "mock", "all"], default="all")
@@ -910,17 +889,15 @@ def main():
     ap.add_argument("--env-file", default=str(ENV_PATH) if ENV_PATH else "", help="网关 env 文件（LITELLM_MASTER_KEY）")
     ap.add_argument("--backup-dir", default=str(BACKUP_ROOT), help="配置自动备份目录")
     ap.add_argument("--gateway", default=GATEWAY, help="网关地址（默认 http://127.0.0.1:4000）")
-    ap.add_argument("--gateway-backend", choices=["docker", "process"], default=GATEWAY_BACKEND,
-                    help="网关管理方式：docker=重启容器（默认）；process=本机拉起 litellm 进程（pip 安装，无 Docker）")
+    ap.add_argument("--gateway-backend", choices=["process"], default="process",
+                    help="兼容保留：仅 process（本机拉起 litellm 进程，pip 安装）")
     ap.add_argument("--gateway-bin", default=GATEWAY_BIN,
-                    help="process 模式的 litellm 可执行文件（默认 <脚本目录>/.venv/.../litellm.exe 或 PATH）")
-    ap.add_argument("--keep-gateway", action="store_true", help="process 模式恢复校验后保留网关进程（默认停止）")
+                    help="litellm 可执行文件（默认 <脚本目录>/.venv/.../litellm.exe 或 PATH）")
+    ap.add_argument("--keep-gateway", action="store_true", help="恢复校验后保留网关进程（默认停止）")
     ap.add_argument("--reuse-gateway", action="store_true",
                     help="复用已单独启动的网关（gateway_ctl.py start）：不备份/不切配置/不重启/不停止，仅发请求（一次只能测一个 --configs 配置）")
-    ap.add_argument("--container", default=CONTAINER, help="网关容器名（仅 docker 模式，默认 litellm）")
     ap.add_argument("--mock-port", type=int, default=MOCK_PORT, help="mock 上游端口（默认 4120）")
-    ap.add_argument("--mock-host", default=MOCK_HOST,
-                    help="网关访问 mock 上游的地址（docker 默认 host.docker.internal；process 默认 127.0.0.1）")
+    ap.add_argument("--mock-host", default=MOCK_HOST, help="网关访问 mock 上游的地址（默认 127.0.0.1）")
     ap.add_argument("--concurrency", type=int, default=8)
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--limit", type=int, default=0, help="只跑前 N 条（调试）")
@@ -939,11 +916,10 @@ def main():
     ENV_PATH = Path(args.env_file) if args.env_file else default_env_file(CONFIG_PATH)
     BACKUP_ROOT = Path(args.backup_dir)
     GATEWAY = args.gateway.rstrip("/")
-    GATEWAY_BACKEND = args.gateway_backend
+    GATEWAY_BACKEND = "process"
     GATEWAY_BIN = args.gateway_bin
-    CONTAINER = args.container
     MOCK_PORT = args.mock_port
-    MOCK_HOST = args.mock_host or ("127.0.0.1" if GATEWAY_BACKEND == "process" else "host.docker.internal")
+    MOCK_HOST = args.mock_host or "127.0.0.1"
     DEPLOY_BASE = f"http://{MOCK_HOST}:{MOCK_PORT}/deploy"
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
@@ -1085,23 +1061,18 @@ def main():
                 shutil.copyfile(bdir / "config.yaml", CONFIG_PATH)
                 print("[restore] config restored; restarting gateway for health check (~80-90s) ...", flush=True)
                 rc, msg = restart_gateway()
-                if GATEWAY_BACKEND == "process":
-                    ok, why = wait_gateway(master_key, None, timeout=120)
-                else:
-                    ok, why = wait_gateway(master_key, REAL_GROUPS, timeout=180)
+                ok, why = wait_gateway(master_key, None, timeout=120)
                 restore_ok = bool(ok)
                 print(f"[restore] rc={rc} ok={ok} {why}", flush=True)
-                if GATEWAY_BACKEND == "process":
-                    if getattr(args, "keep_gateway", False):
-                        print("[restore] gateway process kept running (--keep-gateway)", flush=True)
-                    else:
-                        stop_gateway_process()
-                        print("[restore] gateway process stopped", flush=True)
+                if getattr(args, "keep_gateway", False):
+                    print("[restore] gateway process kept running (--keep-gateway)", flush=True)
+                else:
+                    stop_gateway_process()
+                    print("[restore] gateway process stopped", flush=True)
             except Exception as e:
                 print(f"[restore] FAILED: {e}", flush=True)
                 restore_ok = False
-                if GATEWAY_BACKEND == "process":
-                    stop_gateway_process()
+                stop_gateway_process()
         for p in mock_procs:
             try:
                 p.terminate()

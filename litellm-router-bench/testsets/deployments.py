@@ -1,7 +1,7 @@
 """评测部署（deployment）注册表：用有含义的模型名描述 mock 部署。
 
-三个 mock 部署对应样本 `ref_matrix` 的某一列（由 `ref_matrix.deployment_cols[部署 id]` 指定；
-旧 v1 样本没有该字段时退回 `ref_col` 0 / 3 / 9），沿用原基准的逐样本结果；
+三个 mock 部署对应样本 `ref_matrix` 的某一列（由 `ref_matrix.deployment_cols[部署 id]` 指定，
+每个来源显式选 cheap/mid/flagship 三列），沿用原基准的逐样本结果；
 mock 上游只按部署标识（id）取对应列，不在本地重新评测任何模型。
 
 模型命名沿用官方 auto_router 示例的 luna / sol 体系，第三个 aster 作为高价旗舰档，
@@ -16,31 +16,28 @@ DEPLOYMENTS = (
         "id": "mock-gpt-6-luna",
         "short": "luna",
         "model": "openai/mock-gpt-6-luna",
-        "ref_col": 0,
         "tier": "fast",
         "price_mult": 1,
         "delay_ms": 5,
-        "note": "低价快速档；v1 回退列 index 0（v2 由 deployment_cols 指定）",
+        "note": "低价快速档；列号由样本 deployment_cols 指定",
     },
     {
         "id": "mock-gpt-6.1-sol",
         "short": "sol",
         "model": "openai/mock-gpt-6.1-sol",
-        "ref_col": 3,
         "tier": "capable",
         "price_mult": 4,
         "delay_ms": 80,
-        "note": "中价能力档；v1 回退列 index 3（v2 由 deployment_cols 指定）",
+        "note": "中价能力档；列号由样本 deployment_cols 指定",
     },
     {
         "id": "mock-gpt-6.1-aster",
         "short": "aster",
         "model": "openai/mock-gpt-6.1-aster",
-        "ref_col": 9,
         "tier": "flagship",
         "price_mult": 10,
         "delay_ms": 250,
-        "note": "高价旗舰档；v1 回退列 index 9（v2 由 deployment_cols 指定）",
+        "note": "高价旗舰档；列号由样本 deployment_cols 指定",
     },
 )
 
@@ -79,18 +76,12 @@ def resolve_dep(value):
 
 
 def ref_slot(row: dict, dep) -> int:
-    """部署在该样本 ref_matrix 中使用的列号；越界取最后一列。
-
-    优先取样本自带 `ref_matrix.deployment_cols[部署 id]`（v2：每个来源显式选
-    cheap / mid / flagship 三列）；没有该字段时退回注册表 `ref_col`（v1：全局 0 / 3 / 9）。
-    """
+    """部署在该样本 ref_matrix 中使用的列号（read `ref_matrix.deployment_cols[部署 id]`）；越界取最后一列。"""
     d = resolve_dep(dep) or DEPLOYMENTS[0]
     rm = row.get("ref_matrix") or {}
     arr = rm.get("scores") or rm.get("costs") or []
     if not arr:
         return 0
     cols = rm.get("deployment_cols") or {}
-    k = cols.get(d["id"])
-    if k is None:
-        k = d["ref_col"]
+    k = cols.get(d["id"], 0)
     return min(int(k), len(arr) - 1)

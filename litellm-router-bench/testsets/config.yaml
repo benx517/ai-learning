@@ -1,4 +1,4 @@
-# testsets/config.yaml — 无 Docker（pip）运行时的网关基础配置（仅 mock，不含真实上游 Key）。
+# testsets/config.yaml — 本机 pip 运行时的网关基础配置（仅 mock，不含真实上游 Key）。
 # 三个模型组：fast（mock-gpt-6-luna）、capable（mock-gpt-6.1-sol）、auto（complexity_router 虚拟路由）。
 # run_unified_eval.py --mode mock 会先备份本文件，再逐配置替换为评测配置，结束后恢复。
 model_list:
